@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FanPulse — Native macOS Thermal Monitor &amp; Proactive Fan Controller</title>
+  <meta name="description" content="Native, lightweight, zero-telemetry thermal monitor &amp; load-aware adaptive fan controller for macOS. Swift 6, 0.14% idle CPU, 7.7 MB RAM, 0 external dependencies." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="FanPulse — macOS Thermal Monitor &amp; Proactive Fan Controller" />
+  <meta property="og:description" content="0.14% idle CPU, 7.7 MB RAM, zero dependencies, proactive CPU/GPU load cooling &amp; root ThermalFloor safety for Apple Silicon &amp; Intel Macs." />
+  <meta property="og:image" content="https://slymanmrcan.github.io/fanpulse/assets/AppIcon-1024.png" />
+  <meta property="og:url" content="https://slymanmrcan.github.io/fanpulse/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/png" href="assets/AppIcon-1024.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="assets/AppIcon-1024.png" alt="FanPulse" class="brand-icon" />
+        <span class="brand-name">FanPulse</span>
+        <span class="badge-pill" id="nav-version">v0.1.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main">
+        <a href="#features" data-i18n="nav.features">Özellikler</a>
+        <a href="#comparison" data-i18n="nav.comparison">Karşılaştırma</a>
+        <a href="#screenshots" data-i18n="nav.screenshots">Arayüz</a>
+        <a href="#security" data-i18n="nav.security">Güvenlik</a>
+        <a href="#install" data-i18n="nav.install">Kurulum</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="tr">TR</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="btn btn-ghost btn-sm" href="https://github.com/slymanmrcan/fanpulse" target="_blank" rel="noopener noreferrer">
+          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.16-.02-2.11-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11.03 11.03 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">
+            <span class="pulse-dot"></span>
+            <span id="release-status-text" data-i18n="hero.eyebrow">macOS 15+ · Swift 6 · Sıfır Bağımlılık · Açık Kaynak</span>
+          </div>
+
+          <h1 data-i18n="hero.title">
+            Mac'iniz ısınmadan<br /><span class="gradient-text">önce soğutun.</span>
+          </h1>
+
+          <p class="hero-subtitle" data-i18n="hero.subtitle">
+            Apple Silicon ve Intel Mac'ler için sıfırdan Swift 6 ile yazılmış, <strong>%0.14 boşta CPU</strong>, <strong>7.7 MB RAM</strong> tüketen, yük-farkında proaktif fan kontrolcüsü ve termal monitör.
+          </p>
+
+          <div class="hero-ctas">
+            <a id="btn-download-app" class="btn btn-primary btn-lg" href="https://github.com/slymanmrcan/fanpulse/releases" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="btn-download-app-label" data-i18n="hero.downloadApp">FanPulse.app İndir</span>
+              <span class="btn-meta" id="app-size-meta">macOS 15+</span>
+            </a>
+
+            <a id="btn-download-cli" class="btn btn-secondary btn-lg" href="https://github.com/slymanmrcan/fanpulse/releases" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              <span data-i18n="hero.downloadCli">fanpulse-probe CLI</span>
+            </a>
+          </div>
+
+          <!-- Live Checksum & Release Verification Box -->
+          <div class="checksum-card" id="checksum-card">
+            <div class="checksum-header">
+              <div class="checksum-title">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                <span data-i18n="checksum.title">Canlı GitHub Release &amp; SHA-256 Doğrulama</span>
+              </div>
+              <span class="checksum-badge" id="checksum-release-tag" data-i18n="checksum.loading">GitHub kontrol ediliyor…</span>
+            </div>
+
+            <div class="checksum-body" id="checksum-body">
+              <div class="checksum-row">
+                <span class="checksum-label">App SHA-256</span>
+                <code class="checksum-value" id="app-sha256">—</code>
+                <button type="button" class="copy-chip" id="copy-app-sha" data-copy="" data-i18n="common.copy" disabled>Kopyala</button>
+              </div>
+              <div class="checksum-row">
+                <span class="checksum-label">CLI SHA-256</span>
+                <code class="checksum-value" id="cli-sha256">—</code>
+                <button type="button" class="copy-chip" id="copy-cli-sha" data-copy="" data-i18n="common.copy" disabled>Kopyala</button>
+              </div>
+              <div class="checksum-actions">
+                <a id="sha256sums-link" class="text-link" href="https://github.com/slymanmrcan/fanpulse/releases" target="_blank" rel="noopener noreferrer" data-i18n="checksum.viewAll">GitHub Releases / SHA256SUMS.txt ↗</a>
+                <button type="button" class="text-link-btn" id="copy-verify-cmd" data-copy="" data-i18n="checksum.copyVerify">Terminal doğrulama komutunu kopyala</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="hero-showcase-card">
+            <div class="hero-icon-wrap">
+              <img src="assets/AppIcon-1024.png" alt="FanPulse App Icon" class="hero-app-icon" />
+            </div>
+            <img src="screenshots/live-dark.png" alt="FanPulse Live Telemetry Popover" class="hero-screenshot zoomable" data-caption="Live Telemetry — Sparklines, CPU/GPU Load & Sensor Summary" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Verified Metrics Strip -->
+      <div class="container">
+        <div class="metrics-strip">
+          <div class="metric-item">
+            <div class="metric-value cyan">0.14%</div>
+            <div class="metric-label" data-i18n="metrics.cpu">Boşta CPU (Apple M4)</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-value emerald">7.7 MB</div>
+            <div class="metric-label" data-i18n="metrics.ram">Bellek Kullanımı (RSS)</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-value amber">84 KB</div>
+            <div class="metric-label" data-i18n="metrics.ring">Sabit RingBuffer Geçmişi</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-value violet">0</div>
+            <div class="metric-label" data-i18n="metrics.deps">Harici Bağımlılık &amp; Telemetri</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROACTIVE COOLING SIMULATION -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="proactive.kicker">PROAKTİF TERMAL MOTOR</span>
+          <h2 data-i18n="proactive.title">macOS 88°C'de uyanır. FanPulse 4. saniyede hazırlanır.</h2>
+          <p data-i18n="proactive.desc">
+            Apple Silicon Mac'ler ağır derleme (Xcode / Swift / Docker / Blender) altında bile fanı uzun süre ~1000 RPM rölantide tutar. FanPulse, <strong>LoadFeedforward</strong> (sürekli CPU/GPU yükü) ve <strong>dT/dt</strong> (hızlı sıcaklık artışı) ile termal daralma (throttling) başlamadan fanı yumuşakça devreye alır.
+          </p>
+        </div>
+
+        <div class="sim-card">
+          <div class="sim-header">
+            <div class="sim-legend">
+              <span class="legend-item"><i class="dot dot-red"></i> <span data-i18n="sim.macosTemp">macOS Varsayılan (°C)</span></span>
+              <span class="legend-item"><i class="dot dot-cyan"></i> <span data-i18n="sim.fpTemp">FanPulse Aggressive / Build (°C)</span></span>
+              <span class="legend-item"><i class="dot dot-emerald"></i> <span data-i18n="sim.fpRpm">FanPulse Ön-Devir (RPM)</span></span>
+            </div>
+            <span class="sim-note" data-i18n="sim.note">Apple M4 (`Mac16,10`) gerçek `swift build -c release` profili</span>
+          </div>
+          <canvas id="thermal-canvas" width="960" height="300" aria-label="Thermal comparison chart"></canvas>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon cyan-bg">⚡</div>
+            <h3 data-i18n="feat.feedforward.title">Yük-Farkında Ön-Besleme</h3>
+            <p data-i18n="feat.feedforward.desc">CPU veya GPU yükü 4 saniye boyunca %55'i aştığında (kısa 3 sn'lik pikleri yok sayarak) sıcaklık fırlamadan fanı ön-devire geçirir.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon amber-bg">📈</div>
+            <h3 data-i18n="feat.pchip.title">PCHIP &amp; Asimetrik Yumuşatma</h3>
+            <p data-i18n="feat.pchip.desc">Sürüklenebilir Fritsch–Carlson PCHIP eğrisi, hızlı yükselme (1.5s) / yavaş soğuma (20s) filtresi ve 15 sn cooldown ile fan "hunting" sesini bitirir.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon emerald-bg">⌨️</div>
+            <h3 data-i18n="feat.hotkey.title">⌃⌥F Kısayolu &amp; Sağ Tık Menüsü</h3>
+            <p data-i18n="feat.hotkey.desc">Accessibility izni istemeyen Carbon ⌃⌥F kısayolu ile anında Silent ↔ Build geçişi, sağ tık hızlı profil menüsü ve Launch at Login desteği.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon violet-bg">🔋</div>
+            <h3 data-i18n="feat.power.title">Güç Verimli &amp; Çoklu Mac Desteği</h3>
+            <p data-i18n="feat.power.desc">Popover kapalıyken 0 UI çizimi, pilde otomatik 10 sn tarama, M1–M5 &amp; Intel SMC protokolleri ve fansız MacBook Air'de temiz izleme modu.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- COMPARISON TABLE -->
+    <section class="section section-alt" id="comparison">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="comp.kicker">DETAYLI KARŞILAŞTIRMA</span>
+          <h2 data-i18n="comp.title">FanPulse vs Diğer Çözümler</h2>
+          <p data-i18n="comp.desc">Neden başka bir ağır sistem monitörü değil de sıfırdan Swift 6 ile yazılmış donanım seviyesi bir araç?</p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="comp-table">
+            <thead>
+              <tr>
+                <th data-i18n="comp.colFeature">Özellik</th>
+                <th class="col-highlight">FanPulse</th>
+                <th data-i18n="comp.colMacos">macOS Varsayılan</th>
+                <th data-i18n="comp.colClassic">Klasik Fan Araçları</th>
+                <th data-i18n="comp.colElectron">Electron / Web Monitörler</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="comp.row1">Boşta CPU Kullanımı</td>
+                <td class="col-highlight"><strong class="good">~0.14%</strong></td>
+                <td>0%</td>
+                <td>~0.5% – 2%</td>
+                <td class="bad">~2% – 6%</td>
+              </tr>
+              <tr>
+                <td data-i18n="comp.row2">Bellek (RAM / RSS)</td>
+                <td class="col-highlight"><strong class="good">~7.7 MB</strong></td>
+                <td>—</td>
+                <td>~35 – 80 MB</td>
+                <td class="bad">~180 – 450 MB</td>
+              </tr>
+              <tr>
+                <td data-i18n="comp.row3">Yük-Farkında Proaktif Soğutma (LoadFeedforward)</td>
+                <td class="col-highlight"><span class="pill-yes" data-i18n="comp.yes">✓ Var (4s sustain)</span></td>
+                <td><span class="pill-no" data-i18n="comp.no">✕ Yok</span></td>
+                <td><span class="pill-no" data-i18n="comp.tempOnly">Sadece sıcaklık</span></td>
+                <td><span class="pill-no" data-i18n="comp.no">✕ Yok</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="comp.row4">dT/dt Hızlı Sıcaklık Artışı Desteği</td>
+                <td class="col-highlight"><span class="pill-yes" data-i18n="comp.yesSimple">✓ Var</span></td>
+                <td><span class="pill-no" data-i18n="comp.no">✕ Yok</span></td>
+                <td><span class="pill-no" data-i18n="comp.no">✕ Yok</span></td>
+                <td><span class="pill-no" data-i18n="comp.no">✕ Yok</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="comp.row5">Bağımsız Root ThermalFloor (≥95°C Acil Max)</td>
+                <td class="col-highlight"><span class="pill-yes" data-i18n="comp.yesSimple">✓ Var + 15s Watchdog</span></td>
+                <td><span class="pill-mid" data-i18n="comp.osOnly">OS dahili</span></td>
+                <td><span class="pill-mid" data-i18n="comp.appDependent">Uygulamaya bağlı</span></td>
+                <td><span class="pill-no" data-i18n="comp.no">✕ Yok</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="comp.row6">SMC Yazma Allowlist &amp; XPC İmza Pinning</td>
+                <td class="col-highlight"><span class="pill-yes" data-i18n="comp.yesSimple">✓ Fail-Closed</span></td>
+                <td>—</td>
+                <td><span class="pill-mid" data-i18n="comp.varies">Değişken</span></td>
+                <td><span class="pill-no" data-i18n="comp.no">✕ Yok</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="comp.row7">Çevrimdışı &amp; Sıfır Telemetri</td>
+                <td class="col-highlight"><span class="pill-yes" data-i18n="comp.zeroNet">✓ 0 ağ çağrısı</span></td>
+                <td>—</td>
+                <td><span class="pill-mid" data-i18n="comp.updateChecks">Güncelleme / Lisans</span></td>
+                <td><span class="pill-no" data-i18n="comp.oftenTelemetry">Genelde var</span></td>
+              </tr>
+              <tr>
+                <td data-i18n="comp.row8">Teknoloji &amp; Lisans</td>
+                <td class="col-highlight"><strong class="good">Swift 6 · 0 Dep · MIT</strong></td>
+                <td>macOS</td>
+                <td data-i18n="comp.freemium">Çoğu Ücretli / Pro</td>
+                <td>Chromium / Node.js</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREENSHOTS -->
+    <section class="section" id="screenshots">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="shots.kicker">YEREL MACOS ARAYÜZÜ</span>
+          <h2 data-i18n="shots.title">Göz yormayan, anında okunan menü çubuğu popover'ı</h2>
+          <p data-i18n="shots.desc">Büyütmek için ekran görüntülerine tıklayın. Canlı EN / TR dil geçişi ve sıfır görsel titreme (monospacedDigit).</p>
+        </div>
+
+        <div class="shots-grid">
+          <figure class="shot-card">
+            <img src="screenshots/live-dark.png" alt="FanPulse Live Telemetry" class="zoomable" data-caption="Live Telemetry — CPU/GPU Temp, System Load, Fan RPM & Sensor Grid" />
+            <figcaption>
+              <strong data-i18n="shots.s1Title">Canlı Telemetri</strong>
+              <span data-i18n="shots.s1Desc">Sparkline grafikleri ve 2 sütunlu sensör özeti</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="screenshots/curve-dark.png" alt="FanPulse Curve Editor" class="zoomable" data-caption="Curve Editor — Draggable PCHIP / Linear Curve & Feedforward" />
+            <figcaption>
+              <strong data-i18n="shots.s2Title">Eğri Editörü</strong>
+              <span data-i18n="shots.s2Desc">Sürüklenebilir PCHIP/Lineer eğri ve yük ön-beslemesi</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="screenshots/settings-dark.png" alt="FanPulse Settings" class="zoomable" data-caption="Settings — EN/TR Language, Startup & Shortcuts, Privileged Helper" />
+            <figcaption>
+              <strong data-i18n="shots.s3Title">Ayarlar &amp; Helper</strong>
+              <span data-i18n="shots.s3Desc">EN/TR dil, başlangıç, kısayol ve SMAppService durumu</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECURITY -->
+    <section class="section section-alt" id="security">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="sec.kicker">DERİNLEMESİNE GÜVENLİK (FAIL-SAFE)</span>
+          <h2 data-i18n="sec.title">Uygulama çökse bile fanlarınız asla kilitli kalmaz.</h2>
+          <p data-i18n="sec.desc">FanPulse, herhangi bir hata, uyku veya ani kapanmada kontrolü milisaniyeler içinde macOS otomatiğine iade edecek şekilde 5 bağımsız koruma katmanıyla tasarlandı.</p>
+        </div>
+
+        <div class="security-grid">
+          <div class="sec-card">
+            <span class="sec-num">01</span>
+            <h3 data-i18n="sec.c1Title">SMC Yazma Allowlist</h3>
+            <p data-i18n="sec.c1Desc"><code>SMCClient</code> yalnızca fan anahtarlarına (<code>Ftst</code>, <code>FS! </code>, <code>F[0-9]Md/md/Tg</code>) yazma izni verir; diğer tüm SMC anahtarları kilitlidir.</p>
+          </div>
+          <div class="sec-card">
+            <span class="sec-num">02</span>
+            <h3 data-i18n="sec.c2Title">Karşılıklı XPC Pinning</h3>
+            <p data-i18n="sec.c2Desc"><code>CodeSigningPolicy</code> Developer ID Team ID veya 40-hex <code>cdhash</code> ile çift yönlü doğrulama yapar (fail-closed).</p>
+          </div>
+          <div class="sec-card">
+            <span class="sec-num">03</span>
+            <h3 data-i18n="sec.c3Title">15 sn Heartbeat Watchdog</h3>
+            <p data-i18n="sec.c3Desc">Menü çubuğu uygulaması çöker veya donarsa root daemon 15 saniye içinde fanları otomatik olarak macOS kontrolüne döndürür.</p>
+          </div>
+          <div class="sec-card">
+            <span class="sec-num">04</span>
+            <h3 data-i18n="sec.c4Title">Bağımsız Root ThermalFloor</h3>
+            <p data-i18n="sec.c4Desc">Sıcaklık ≥ 95 °C olursa root katmanı her şeyi ezer ve fanı %100'e çıkarır; 3 ardışık sensör hatasında otomatik güvenli moda düşer.</p>
+          </div>
+          <div class="sec-card">
+            <span class="sec-num">05</span>
+            <h3 data-i18n="sec.c5Title">Uyku &amp; Sinyal Geri Alma</h3>
+            <p data-i18n="sec.c5Desc"><code>WillSleep</code>, <code>SIGTERM</code> ve <code>SIGINT</code> sinyallerinde devam eden devralmayı anında iptal edip <code>Ftst=0</code> ile macOS'a döner.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INSTALL & USAGE -->
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="inst.kicker">KURULUM &amp; KULLANIM</span>
+          <h2 data-i18n="inst.title">2 dakikada kurun, doğrulayın, kullanın.</h2>
+          <p data-i18n="inst.desc">İster GitHub Releases'tan hazır paketi indirip SHA-256 doğrulaması yapın, ister tek komutla kaynak koddan derleyin.</p>
+        </div>
+
+        <div class="install-tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-tab="source" data-i18n="inst.tabSource">Kaynak Koddan Kurulum (Önerilen)</button>
+          <button type="button" class="tab-btn" data-tab="release" data-i18n="inst.tabRelease">Hazır Release (.zip) + SHA-256</button>
+          <button type="button" class="tab-btn" data-tab="cli" data-i18n="inst.tabCli">Salt-Okunur CLI (fanpulse-probe)</button>
+        </div>
+
+        <div class="install-panel active" id="panel-source">
+          <div class="code-block">
+            <div class="code-bar">
+              <span>zsh · macOS 15+ &amp; Swift 6</span>
+              <button type="button" class="copy-chip" data-copy-target="code-source" data-i18n="common.copy">Kopyala</button>
+            </div>
+            <pre><code id="code-source">git clone https://github.com/slymanmrcan/fanpulse.git
+cd fanpulse
+
+# Birim testlerini çalıştır (root gerekmez)
+make test
+
+# Derle, imzala ve /Applications/FanPulse.app olarak kur
+make install
+
+# (Ad-hoc yerel build için root fan kontrol helper'ını kur)
+sudo ./scripts/install-helper-dev.sh install /Applications/FanPulse.app</code></pre>
+          </div>
+          <p class="install-note" data-i18n="inst.uninstallNote">Kaldırmak için tek komut: <code>make uninstall</code> (tercih ve logları da silmek için <code>make uninstall PURGE=1</code>).</p>
+        </div>
+
+        <div class="install-panel" id="panel-release">
+          <div class="code-block">
+            <div class="code-bar">
+              <span>zsh · GitHub Release &amp; SHA-256 Verify</span>
+              <button type="button" class="copy-chip" data-copy-target="code-release" data-i18n="common.copy">Kopyala</button>
+            </div>
+            <pre><code id="code-release"># 1) Yukarıdaki butondan FanPulse .zip ve SHA256SUMS.txt dosyalarını indirin
+# 2) İndirdiğiniz klasörde SHA-256 doğrulaması yapın:
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+
+# 3) Arşivi açıp /Applications içine taşıyın:
+ditto -x -k FanPulse-*.zip /Applications/
+xattr -dr com.apple.quarantine /Applications/FanPulse.app
+open /Applications/FanPulse.app</code></pre>
+          </div>
+          <p class="install-note" data-i18n="inst.releaseNote">Not: İlk aşamada ad-hoc imzalı paketlerde Gatekeeper uyarısı çıkarsa <code>xattr -dr com.apple.quarantine</code> ile kaldırabilirsiniz.</p>
+        </div>
+
+        <div class="install-panel" id="panel-cli">
+          <div class="code-block">
+            <div class="code-bar">
+              <span>zsh · Read-Only Diagnostic CLI (No Root)</span>
+              <button type="button" class="copy-chip" data-copy-target="code-cli" data-i18n="common.copy">Kopyala</button>
+            </div>
+            <pre><code id="code-cli"># İnsan okunabilir donanım ve sensör raporu
+make probe
+
+# Makine okunabilir JSON (script ve hata raporları için)
+make probe-json</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img src="assets/AppIcon-1024.png" alt="FanPulse" class="footer-icon" />
+        <div>
+          <strong>FanPulse</strong>
+          <p data-i18n="footer.sub">MIT Lisansı · Sıfır Telemetri · Swift 6 ile macOS için geliştirildi.</p>
+        </div>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/slymanmrcan/fanpulse" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/slymanmrcan/fanpulse/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/slymanmrcan/fanpulse/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+        <a href="https://github.com/slymanmrcan/fanpulse/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close">✕</button>
+    <img id="lightbox-img" src="" alt="" />
+    <p id="lightbox-caption"></p>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
