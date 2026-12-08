@@ -91,6 +91,7 @@ public actor HardwarePoller {
     private let sensorReader: HardwareSensorReader
     private let loadSampler: SystemLoadSampler
     private let powerSourceProvider: any PowerSourceProvider
+    private let telemetryLogger: TelemetryLogger?
     private var commandClient: (any FanCommandClient)?
     private var engine: ThermalControlEngine
     private var preferences: MonitorPreferences
@@ -114,11 +115,13 @@ public actor HardwarePoller {
         commandClient: (any FanCommandClient)? = nil,
         preferences: MonitorPreferences = MonitorPreferences(),
         history: ThermalHistoryStore = ThermalHistoryStore(),
-        heartbeatIntervalSeconds: Double = HelperXPCConstants.defaultHeartbeatIntervalSeconds
+        heartbeatIntervalSeconds: Double = HelperXPCConstants.defaultHeartbeatIntervalSeconds,
+        telemetryLogger: TelemetryLogger? = nil
     ) {
         self.sensorReader = sensorReader
         self.loadSampler = loadSampler
         self.powerSourceProvider = powerSourceProvider
+        self.telemetryLogger = telemetryLogger
         self.commandClient = commandClient
         self.preferences = preferences
         self.engine = ThermalControlEngine(profile: preferences.resolvedThermalProfile())
@@ -349,7 +352,7 @@ public actor HardwarePoller {
             }
         }
 
-        return MonitorSnapshot(
+        let snapshot = MonitorSnapshot(
             timestamp: now,
             temperatures: temperatures,
             fanSystem: fanSystem,
@@ -362,6 +365,8 @@ public actor HardwarePoller {
             helperError: lastHelperError,
             effectivePollIntervalSeconds: effectiveInterval
         )
+        telemetryLogger?.record(snapshot: snapshot)
+        return snapshot
     }
 
     /// Returns the most recent helper XPC error message, if any.

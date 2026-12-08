@@ -127,8 +127,10 @@ let package = Package(
             path: "Sources/MonitorApp",
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI"),
+                .linkedFramework("Carbon"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("SwiftUI"),
             ]
         ),
         .testTarget(

@@ -433,4 +433,87 @@ struct MonitorAppCoreTests {
         )
         #expect(await silentPoller.currentEffectivePollInterval() == 10.0)
     }
+
+    @Test("TelemetryLogger appends valid JSONL lines and rotates cleanly at maxFileBytes")
+    func testTelemetryLoggerWritesAndRotates() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fanpulse-telemetry-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logFile = dir.appendingPathComponent("metrics.jsonl")
+        let logger = TelemetryLogger(fileURL: logFile, maxFileBytes: 4096)
+
+        for i in 0..<30 {
+            logger.record(entry: TelemetryLogEntry(
+                ts: "2026-12-08T05:00:\(String(format: "%02d", i))Z",
+                profile: "aggressiveBuild",
+                primaryC: 50.0 + Double(i) * 0.2,
+                smoothedC: 50.0,
+                rateCps: 0.1,
+                cpuPct: 18.5,
+                gpuPct: 6.0,
+                curveFrac: 0.1,
+                loadFloor: 0.0,
+                rateBoost: 0.0,
+                combinedFrac: 0.1,
+                fanActualRPM: 1400,
+                fanTargetRPM: 1400,
+                appliedRPM: 1400,
+                fanMode: 1,
+                helperErr: nil
+            ))
+        }
+
+        let content = try String(contentsOf: logFile, encoding: .utf8)
+        let lines = content.split(separator: "\n")
+        #expect(!lines.isEmpty)
+        for line in lines {
+            let obj = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            #expect(obj?["profile"] as? String == "aggressiveBuild")
+            #expect(obj?["fanActualRPM"] as? Double == 1400)
+        }
+        // 30 lines (~7.5 KB) must have triggered rotation at 4096 bytes
+        #expect(FileManager.default.fileExists(atPath: logger.backupURL.path))
+    }
+
+    @Test("MonitorPreferences decodes legacy JSON without globalHotkeyEnabled and round-trips false")
+    func testMonitorPreferencesBackwardCompatibility() throws {
+        let legacyJSON = """
+        {
+          "profileMode": "balanced",
+          "manualTargetsRPM": {},
+          "customCurve": {
+            "points": [{"celsius": 50, "speedFraction": 0.2}, {"celsius": 85, "speedFraction": 1.0}],
+            "usePCHIP": true,
+            "loadFeedforwardEnabled": true,
+            "cpuLoadThresholdPercent": 55,
+            "gpuLoadThresholdPercent": 55,
+            "loadSustainSeconds": 4,
+            "loadMinFloorFraction": 0.35,
+            "loadMaxFloorFraction": 0.5,
+            "rateBoostEnabled": true,
+            "cooldownSeconds": 15
+          },
+          "menuBarDisplay": {
+            "showTemperature": true,
+            "showCPULoad": false,
+            "showGPULoad": false,
+            "showFanRPM": true
+          },
+          "pollingPolicy": {
+            "acIntervalSeconds": 2,
+            "batteryIntervalSeconds": 10
+          }
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(MonitorPreferences.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.profileMode == .balanced)
+        #expect(decodedLegacy.globalHotkeyEnabled == true)
+
+        var updated = decodedLegacy
+        updated.globalHotkeyEnabled = false
+        let encoded = try JSONEncoder().encode(updated)
+        let roundTripped = try JSONDecoder().decode(MonitorPreferences.self, from: encoded)
+        #expect(roundTripped.globalHotkeyEnabled == false)
+    }
 }

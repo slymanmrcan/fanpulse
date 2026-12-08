@@ -71,7 +71,7 @@ public final class HelperXPCClient: Sendable {
 
     public func protocolVersion() async throws(HelperXPCError) -> Int {
         let conn = try activeConnection()
-        return try await withXPCProxy(on: conn) { proxy, finish in
+        return try await withXPCProxy(on: conn, timeoutSeconds: 5.0) { proxy, finish in
             proxy.protocolVersion { version in
                 finish(.success(version))
             }
@@ -87,7 +87,8 @@ public final class HelperXPCClient: Sendable {
         }
         let nsTargets = mutableTargets
 
-        return try await withXPCProxy(on: conn) { proxy, finish in
+        // Allow up to 25s for slow M4 stopped-fan handoffs (20s hardware budget + margin).
+        return try await withXPCProxy(on: conn, timeoutSeconds: 25.0) { proxy, finish in
             proxy.setFanTargets(nsTargets) { reply in
                 if let response = HelperCommandResponse(plistDictionary: reply) {
                     finish(.success(response))
@@ -100,7 +101,7 @@ public final class HelperXPCClient: Sendable {
 
     public func heartbeat() async throws(HelperXPCError) -> HelperCommandResponse {
         let conn = try activeConnection()
-        return try await withXPCProxy(on: conn) { proxy, finish in
+        return try await withXPCProxy(on: conn, timeoutSeconds: 5.0) { proxy, finish in
             proxy.heartbeat { reply in
                 if let response = HelperCommandResponse(plistDictionary: reply) {
                     finish(.success(response))
@@ -113,7 +114,7 @@ public final class HelperXPCClient: Sendable {
 
     public func restoreAutomatic() async throws(HelperXPCError) -> HelperCommandResponse {
         let conn = try activeConnection()
-        return try await withXPCProxy(on: conn) { proxy, finish in
+        return try await withXPCProxy(on: conn, timeoutSeconds: 5.0) { proxy, finish in
             proxy.restoreAutomatic { reply in
                 if let response = HelperCommandResponse(plistDictionary: reply) {
                     finish(.success(response))
@@ -126,7 +127,7 @@ public final class HelperXPCClient: Sendable {
 
     public func getHelperState() async throws(HelperXPCError) -> HelperStateSnapshot {
         let conn = try activeConnection()
-        return try await withXPCProxy(on: conn) { proxy, finish in
+        return try await withXPCProxy(on: conn, timeoutSeconds: 5.0) { proxy, finish in
             proxy.getHelperState { reply in
                 if let snapshot = HelperStateSnapshot(plistDictionary: reply) {
                     finish(.success(snapshot))
@@ -205,6 +206,7 @@ public final class HelperXPCClient: Sendable {
 
     private func withXPCProxy<T: Sendable>(
         on connection: NSXPCConnection,
+        timeoutSeconds: Double = 5.0,
         _ invoke: @escaping @Sendable (FanControlXPCProtocol, @escaping @Sendable (Result<T, HelperXPCError>) -> Void) -> Void
     ) async throws(HelperXPCError) -> T {
         let result: Result<T, HelperXPCError> = await withCheckedContinuation { continuation in
@@ -218,6 +220,11 @@ public final class HelperXPCClient: Sendable {
                 if shouldResume {
                     continuation.resume(returning: outcome)
                 }
+            }
+
+            let timeoutMs = max(500, Int(timeoutSeconds * 1000.0))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) {
+                finish(.failure(.connectionUnavailable("Helper XPC request timed out after \(Int(timeoutSeconds))s")))
             }
 
             let rawProxy = connection.remoteObjectProxyWithErrorHandler { error in

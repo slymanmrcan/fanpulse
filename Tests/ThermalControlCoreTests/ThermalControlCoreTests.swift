@@ -156,6 +156,18 @@ struct ThermalControlCoreTests {
         #expect(abs(fullBoost - 0.25) < 1e-6)
         // Cooling (-4.0 °C/s) -> 0.0
         #expect(estimator.update(rawCelsius: 53.0, dt: 1.0) == 0.0)
+
+        // Cool single-core spike below minActiveCelsius (60 °C) must NOT trigger boost
+        var gated = ThermalRateEstimator(config: ThermalRateEstimator.Config(
+            thresholdCelsiusPerSec: 2.5,
+            fullBoostRateCelsiusPerSec: 6.0,
+            maxBoostFraction: 0.25,
+            rateSmoothingTau: 0.0,
+            minActiveCelsius: 60.0
+        ))
+        #expect(gated.update(rawCelsius: 48.0, dt: 1.0) == 0.0)
+        #expect(gated.update(rawCelsius: 55.0, dt: 1.0) == 0.0) // +7 °C/s, still < 60 °C -> suppressed
+        #expect(gated.update(rawCelsius: 62.0, dt: 1.0) > 0.20) // +7 °C/s and >= 60 °C -> engages
     }
 
     // MARK: - P2-2: SafetyPolicy & FanTargetStabilizer

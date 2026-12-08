@@ -116,11 +116,12 @@ public struct CustomCurveSettings: Sendable, Equatable, Codable {
                 thresholdCelsiusPerSec: 2.5,
                 fullBoostRateCelsiusPerSec: 6.0,
                 maxBoostFraction: 0.25,
-                rateSmoothingTau: 1.0
+                rateSmoothingTau: 2.0,
+                minActiveCelsius: 60.0
             )
             : .disabled
         let stabilizer = FanTargetStabilizer.Config(
-            riseDwellSeconds: 0.0,
+            riseDwellSeconds: 2.0,
             fallCooldownSeconds: max(0.0, min(60.0, cooldownSeconds)),
             riseSlewRateRPMPerSec: 750.0,
             fallSlewRateRPMPerSec: 140.0,
@@ -130,7 +131,7 @@ public struct CustomCurveSettings: Sendable, Equatable, Codable {
             name: "Custom",
             isAutomaticOnly: false,
             curve: curve,
-            smootherRiseTau: 1.5,
+            smootherRiseTau: 3.0,
             smootherFallTau: 20.0,
             loadFeedforward: feedforward,
             rateBoost: rateBoost,
@@ -146,19 +147,41 @@ public struct MonitorPreferences: Sendable, Equatable, Codable {
     public var customCurve: CustomCurveSettings
     public var menuBarDisplay: MenuBarDisplayOptions
     public var pollingPolicy: PollingIntervalPolicy
+    public var globalHotkeyEnabled: Bool
 
     public init(
         profileMode: ProfileMode = .silent,
         manualTargetsRPM: [Int: Double] = [:],
         customCurve: CustomCurveSettings = CustomCurveSettings(),
         menuBarDisplay: MenuBarDisplayOptions = MenuBarDisplayOptions(),
-        pollingPolicy: PollingIntervalPolicy = PollingIntervalPolicy()
+        pollingPolicy: PollingIntervalPolicy = PollingIntervalPolicy(),
+        globalHotkeyEnabled: Bool = true
     ) {
         self.profileMode = profileMode
         self.manualTargetsRPM = manualTargetsRPM
         self.customCurve = customCurve
         self.menuBarDisplay = menuBarDisplay
         self.pollingPolicy = pollingPolicy
+        self.globalHotkeyEnabled = globalHotkeyEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case profileMode
+        case manualTargetsRPM
+        case customCurve
+        case menuBarDisplay
+        case pollingPolicy
+        case globalHotkeyEnabled
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.profileMode = try container.decodeIfPresent(ProfileMode.self, forKey: .profileMode) ?? .silent
+        self.manualTargetsRPM = try container.decodeIfPresent([Int: Double].self, forKey: .manualTargetsRPM) ?? [:]
+        self.customCurve = try container.decodeIfPresent(CustomCurveSettings.self, forKey: .customCurve) ?? CustomCurveSettings()
+        self.menuBarDisplay = try container.decodeIfPresent(MenuBarDisplayOptions.self, forKey: .menuBarDisplay) ?? MenuBarDisplayOptions()
+        self.pollingPolicy = try container.decodeIfPresent(PollingIntervalPolicy.self, forKey: .pollingPolicy) ?? PollingIntervalPolicy()
+        self.globalHotkeyEnabled = try container.decodeIfPresent(Bool.self, forKey: .globalHotkeyEnabled) ?? true
     }
 
     public func resolvedThermalProfile() -> ThermalProfile {

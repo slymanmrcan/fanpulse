@@ -67,6 +67,38 @@ public struct AppStrings: Sendable {
     public var noHardwareFan: String { t("No hardware fan detected", "Donanım fanı algılanmadı") }
     public var offlineFooter: String { t("Offline · Zero Telemetry", "Çevrimdışı · Sıfır Telemetri") }
     public var quitReturnAuto: String { t("Quit (Restore Auto)", "Çıkış (Otomatiğe Dön)") }
+    public var quitSimple: String { t("Quit FanPulse", "FanPulse'tan Çık") }
+    public var monitorOnlyBadge: String { t("Monitor Only", "Sadece İzleme") }
+    public var fanlessMacNotice: String {
+        t(
+            "Fanless Mac detected — running in read-only thermal & load monitor mode.",
+            "Fansız Mac algılandı — salt-okunur sıcaklık ve yük izleme modunda çalışıyor."
+        )
+    }
+
+    // MARK: - Startup, Shortcuts & Quick Menu
+
+    public var startupShortcutsSectionTitle: String { t("Startup & Shortcuts", "Başlangıç ve Kısayollar") }
+    public var launchAtLoginToggle: String { t("Launch at Login", "Sistem Açılışında Başlat") }
+    public var launchAtLoginNeedsApproval: String {
+        t("Approve FanPulse in System Settings → Login Items.", "Sistem Ayarları → Giriş Öğeleri bölümünden onaylayın.")
+    }
+    public var launchAtLoginOutsideBundle: String {
+        t("Available when running from FanPulse.app.", "FanPulse.app paketinden çalıştırıldığında etkinleşir.")
+    }
+    public func launchAtLoginError(_ description: String) -> String {
+        t("Login item error: \(description)", "Giriş öğesi hatası: \(description)")
+    }
+    public var globalHotkeyToggle: String { t("Global Shortcut (⌃⌥F)", "Genel Kısayol (⌃⌥F)") }
+    public var globalHotkeyFootnote: String {
+        t(
+            "Press ⌃⌥F anywhere to toggle Silent ↔ Aggressive / Build · Right-click menu bar icon for quick profile switch.",
+            "Herhangi bir yerden ⌃⌥F ile Silent ↔ Build geçişi yapın · Hızlı profil menüsü için menü çubuğu simgesine sağ tıklayın."
+        )
+    }
+    public var quickMenuOpenPopover: String { t("Open FanPulse", "FanPulse'ı Aç") }
+    public var quickMenuProfileHeader: String { t("Fan Profile", "Fan Profili") }
+    public var quickMenuToggleBuild: String { t("Toggle Silent ↔ Build (⌃⌥F)", "Silent ↔ Build Geçişi (⌃⌥F)") }
 
     public func profileDescription(_ mode: ProfileMode) -> String {
         switch mode {

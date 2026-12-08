@@ -75,7 +75,7 @@ public enum ThermalProfile: Sendable, Equatable {
                     CurvePoint(celsius: 82, speedFraction: 0.75),
                     CurvePoint(celsius: 90, speedFraction: 1.0),
                 ], interpolation: .pchip),
-                smootherRiseTau: 1.5,
+                smootherRiseTau: 2.5,
                 smootherFallTau: 20.0,
                 loadFeedforward: LoadFeedforward.Config(
                     enabled: true,
@@ -90,10 +90,11 @@ public enum ThermalProfile: Sendable, Equatable {
                     thresholdCelsiusPerSec: 3.0,
                     fullBoostRateCelsiusPerSec: 7.0,
                     maxBoostFraction: 0.15,
-                    rateSmoothingTau: 1.0
+                    rateSmoothingTau: 2.0,
+                    minActiveCelsius: 62.0
                 ),
                 stabilizer: FanTargetStabilizer.Config(
-                    riseDwellSeconds: 0.0,
+                    riseDwellSeconds: 2.0,
                     fallCooldownSeconds: 12.0,
                     riseSlewRateRPMPerSec: 550.0,
                     fallSlewRateRPMPerSec: 130.0,
@@ -112,7 +113,7 @@ public enum ThermalProfile: Sendable, Equatable {
                     CurvePoint(celsius: 75, speedFraction: 0.75),
                     CurvePoint(celsius: 84, speedFraction: 1.0),
                 ], interpolation: .pchip),
-                smootherRiseTau: 1.5,
+                smootherRiseTau: 3.0,
                 smootherFallTau: 20.0,
                 loadFeedforward: LoadFeedforward.Config(
                     enabled: true,
@@ -127,10 +128,11 @@ public enum ThermalProfile: Sendable, Equatable {
                     thresholdCelsiusPerSec: 2.5,
                     fullBoostRateCelsiusPerSec: 6.0,
                     maxBoostFraction: 0.25,
-                    rateSmoothingTau: 1.0
+                    rateSmoothingTau: 2.0,
+                    minActiveCelsius: 60.0
                 ),
                 stabilizer: FanTargetStabilizer.Config(
-                    riseDwellSeconds: 0.0,
+                    riseDwellSeconds: 2.0,
                     fallCooldownSeconds: 15.0,
                     riseSlewRateRPMPerSec: 750.0,
                     fallSlewRateRPMPerSec: 140.0,

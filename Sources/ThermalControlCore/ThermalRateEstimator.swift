@@ -12,17 +12,22 @@ public struct ThermalRateEstimator: Sendable, Equatable {
         public let maxBoostFraction: Double
         /// Light EMA time constant (seconds) on the derivative to reject single-tick noise.
         public let rateSmoothingTau: Double
+        /// Minimum die temperature (°C) required before `dT/dt` boost can engage.
+        /// Prevents brief single-core blips on cool Apple Silicon dies (e.g. 48 → 55 °C) from revving fans.
+        public let minActiveCelsius: Double
 
         public init(
             thresholdCelsiusPerSec: Double = 2.5,
             fullBoostRateCelsiusPerSec: Double = 6.0,
             maxBoostFraction: Double = 0.25,
-            rateSmoothingTau: Double = 1.0
+            rateSmoothingTau: Double = 1.0,
+            minActiveCelsius: Double = 0.0
         ) {
             self.thresholdCelsiusPerSec = max(0.0, thresholdCelsiusPerSec)
             self.fullBoostRateCelsiusPerSec = max(self.thresholdCelsiusPerSec + 0.1, fullBoostRateCelsiusPerSec)
             self.maxBoostFraction = min(1.0, max(0.0, maxBoostFraction))
             self.rateSmoothingTau = max(0.0, rateSmoothingTau)
+            self.minActiveCelsius = minActiveCelsius
         }
 
         public static let disabled = Config(
@@ -65,6 +70,7 @@ public struct ThermalRateEstimator: Sendable, Equatable {
         }
 
         guard config.maxBoostFraction > 0.0,
+              rawCelsius >= config.minActiveCelsius,
               currentRateCelsiusPerSec >= config.thresholdCelsiusPerSec else {
             return 0.0
         }

@@ -136,15 +136,20 @@ public struct HelperStatusView: View {
         )
     }
 
+    private var effectiveStatus: HelperDaemonStatus {
+        helperState != nil ? .enabled : daemonStatus
+    }
+
     private var statusBadge: some View {
+        let status = effectiveStatus
         let color: Color = {
-            switch daemonStatus {
+            switch status {
             case .enabled: return .green
             case .requiresApproval: return .orange
             case .notRegistered, .notFound, .unknown: return .secondary
             }
         }()
-        return Text(strings.helperStatusBadge(daemonStatus))
+        return Text(strings.helperStatusBadge(status))
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 7)
             .padding(.vertical, 2)

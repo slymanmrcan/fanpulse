@@ -17,16 +17,27 @@ public struct PopoverRootView: View {
     }
 
     public var body: some View {
+        let availableTabs: [MonitorTab] = state.hasHardwareFans
+            ? MonitorTab.allCases
+            : [.live, .settings]
+        let effectiveTab: MonitorTab = (!state.hasHardwareFans && state.selectedTab == .curve)
+            ? .live
+            : state.selectedTab
+
         VStack(alignment: .leading, spacing: 11) {
             headerSection
-            profileSelectorSection
+            if state.hasHardwareFans {
+                profileSelectorSection
 
-            if state.preferences.profileMode == .manual {
-                manualFanControlSection
+                if state.preferences.profileMode == .manual {
+                    manualFanControlSection
+                }
+            } else {
+                fanlessMonitorNotice
             }
 
             Picker("Tab", selection: $state.selectedTab) {
-                ForEach(MonitorTab.allCases) { tab in
+                ForEach(availableTabs) { tab in
                     Text(state.strings.tabTitle(tab)).tag(tab)
                 }
             }
@@ -34,7 +45,7 @@ public struct PopoverRootView: View {
             .labelsHidden()
 
             ScrollView {
-                switch state.selectedTab {
+                switch effectiveTab {
                 case .live:
                     liveTabContent
                 case .curve:
@@ -68,7 +79,7 @@ public struct PopoverRootView: View {
                 Button {
                     onQuit()
                 } label: {
-                    Text(state.strings.quitReturnAuto)
+                    Text(state.hasHardwareFans ? state.strings.quitReturnAuto : state.strings.quitSimple)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.red)
                         .padding(.horizontal, 6)
@@ -122,7 +133,9 @@ public struct PopoverRootView: View {
                 HStack(spacing: 8) {
                     Label("CPU \(cpuText)", systemImage: "cpu")
                     Label("GPU \(gpuText)", systemImage: "square.grid.2x2")
-                    Label("\(rpmText) RPM", systemImage: "fan")
+                    if state.hasHardwareFans {
+                        Label("\(rpmText) RPM", systemImage: "fan")
+                    }
                 }
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -153,14 +166,17 @@ public struct PopoverRootView: View {
                 .padding(.vertical, 3)
                 .background(.primary.opacity(0.06), in: Capsule())
 
-                Text(state.preferences.profileMode.displayName)
+                Text(state.hasHardwareFans ? state.preferences.profileMode.displayName : state.strings.monitorOnlyBadge)
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(state.hasHardwareFans ? Color.accentColor : Color.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .background(
+                        (state.hasHardwareFans ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)),
+                        in: Capsule()
+                    )
             }
         }
         .padding(10)
@@ -170,6 +186,30 @@ public struct PopoverRootView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Fanless Mac Notice
+
+    private var fanlessMonitorNotice: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(state.strings.fanlessMacNotice)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(.primary.opacity(0.08), lineWidth: 1)
         )
     }
@@ -292,17 +332,19 @@ public struct PopoverRootView: View {
                 ]
             )
 
-            LiveSparklineChartView(
-                title: state.strings.chartFanSpeed,
-                systemImage: "fan",
-                unit: " RPM",
-                yMin: 0,
-                yMax: maxFanRPM,
-                series: [
-                    ChartSeriesStyle(label: state.strings.fanActualLabel, points: history.fanActualRPM, color: .green),
-                    ChartSeriesStyle(label: state.strings.fanTargetLabel, points: history.fanTargetRPM, color: .mint, dashed: true),
-                ]
-            )
+            if state.hasHardwareFans {
+                LiveSparklineChartView(
+                    title: state.strings.chartFanSpeed,
+                    systemImage: "fan",
+                    unit: " RPM",
+                    yMin: 0,
+                    yMax: maxFanRPM,
+                    series: [
+                        ChartSeriesStyle(label: state.strings.fanActualLabel, points: history.fanActualRPM, color: .green),
+                        ChartSeriesStyle(label: state.strings.fanTargetLabel, points: history.fanTargetRPM, color: .mint, dashed: true),
+                    ]
+                )
+            }
 
             if let snap = state.snapshot, !snap.temperatures.isEmpty {
                 sensorSummaryGrid(snap.temperatures)
@@ -386,13 +428,48 @@ public struct PopoverRootView: View {
 
             settingsCard {
                 VStack(alignment: .leading, spacing: 6) {
+                    Label(s.startupShortcutsSectionTitle, systemImage: "command")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    let loginBinding = Binding<Bool>(
+                        get: { state.launchAtLoginStatus.isEnabled },
+                        set: { state.setLaunchAtLogin($0) }
+                    )
+                    Toggle(s.launchAtLoginToggle, isOn: loginBinding)
+                        .disabled(state.launchAtLoginStatus == .outsideAppBundle)
+
+                    if state.launchAtLoginStatus == .outsideAppBundle {
+                        Text(s.launchAtLoginOutsideBundle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else if let msg = state.launchAtLoginMessage {
+                        Text(msg)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+
+                    if state.hasHardwareFans {
+                        Toggle(s.globalHotkeyToggle, isOn: $state.preferences.globalHotkeyEnabled)
+                        Text(s.globalHotkeyFootnote)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption)
+            }
+
+            settingsCard {
+                VStack(alignment: .leading, spacing: 6) {
                     Label(s.menuBarSectionTitle, systemImage: "menubar.rectangle")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Toggle(s.toggleTemperature, isOn: $state.preferences.menuBarDisplay.showTemperature)
                     Toggle(s.toggleCPULoad, isOn: $state.preferences.menuBarDisplay.showCPULoad)
                     Toggle(s.toggleGPULoad, isOn: $state.preferences.menuBarDisplay.showGPULoad)
-                    Toggle(s.toggleFanRPM, isOn: $state.preferences.menuBarDisplay.showFanRPM)
+                    if state.hasHardwareFans {
+                        Toggle(s.toggleFanRPM, isOn: $state.preferences.menuBarDisplay.showFanRPM)
+                    }
                 }
                 .font(.caption)
             }
@@ -417,17 +494,19 @@ public struct PopoverRootView: View {
                 }
             }
 
-            HelperStatusView(
-                daemonStatus: state.daemonStatus,
-                daemonMessage: state.daemonMessage,
-                helperState: state.snapshot?.helperState,
-                helperError: state.snapshot?.helperError,
-                historyMemoryBytes: state.chartHistory.estimatedMemoryBytes,
-                strings: s,
-                onRegister: { state.registerHelper() },
-                onUnregister: { state.unregisterHelper() },
-                onRefresh: { state.refreshHelperStatus() }
-            )
+            if state.hasHardwareFans {
+                HelperStatusView(
+                    daemonStatus: state.daemonStatus,
+                    daemonMessage: state.daemonMessage,
+                    helperState: state.snapshot?.helperState,
+                    helperError: state.snapshot?.helperError,
+                    historyMemoryBytes: state.chartHistory.estimatedMemoryBytes,
+                    strings: s,
+                    onRegister: { state.registerHelper() },
+                    onUnregister: { state.unregisterHelper() },
+                    onRefresh: { state.refreshHelperStatus() }
+                )
+            }
         }
     }
 

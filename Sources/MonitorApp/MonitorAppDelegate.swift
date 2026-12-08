@@ -14,6 +14,7 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
     private var appState: MonitorAppState?
     private var smcConnection: SMCConnection?
     private var instanceLockFD: Int32 = -1
+    private let hotkeyManager = GlobalHotkeyManager()
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         if !acquireSingleInstanceLock() {
@@ -40,21 +41,27 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
             sensorReader: sensorReader,
             loadSampler: loadSampler,
             powerSourceProvider: LivePowerSourceProvider(),
-            commandClient: commandClient
+            commandClient: commandClient,
+            telemetryLogger: TelemetryLogger()
         )
 
         let state = MonitorAppState(poller: poller)
         state.setMenuBarSnapshotHandler { [weak self] renderData in
             self?.updateStatusItem(with: renderData)
         }
+        state.setGlobalHotkeyHandler { [weak self] enabled in
+            self?.syncGlobalHotkey(enabled: enabled)
+        }
         self.appState = state
 
         setupStatusItem()
         setupPopover(state: state)
+        syncGlobalHotkey(enabled: state.preferences.globalHotkeyEnabled)
         state.start()
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        hotkeyManager.unregister()
         guard let state = appState else {
             return .terminateNow
         }
@@ -121,10 +128,17 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
             button.image = NSImage(systemSymbolName: "fan.fill", accessibilityDescription: "FanPulse")
             button.imagePosition = .imageOnly
             button.title = ""
-            button.action = #selector(togglePopover(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.action = #selector(handleStatusItemClick(_:))
             button.target = self
         }
         self.statusItem = item
+    }
+
+    private func syncGlobalHotkey(enabled: Bool) {
+        hotkeyManager.setEnabled(enabled) { [weak self] in
+            self?.appState?.toggleQuickProfile()
+        }
     }
 
     private var lastRenderedData: MenuBarRenderData?
@@ -150,6 +164,21 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
         )
     }
 
+    @objc private func handleStatusItemClick(_ sender: AnyObject?) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
+
+        if isRightClick {
+            if popover.isShown {
+                popover.performClose(sender)
+            }
+            showQuickContextMenu()
+        } else {
+            togglePopover(sender)
+        }
+    }
+
     @objc private func togglePopover(_ sender: AnyObject?) {
         guard let button = statusItem?.button else { return }
         if popover.isShown {
@@ -159,6 +188,114 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             NSApp.activate(ignoringOtherApps: true)
         }
+    }
+
+    private func showQuickContextMenu() {
+        guard let item = statusItem, let state = appState else { return }
+        state.refreshLaunchAtLoginStatus()
+
+        let s = state.strings
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        // Live telemetry header
+        let tempStr = state.snapshot?.primaryDieCelsius.map { String(format: "%.1f°C", $0) } ?? "--.-°C"
+        let headerTitle: String
+        if state.hasHardwareFans {
+            let rpmStr = state.snapshot?.primaryFanRPM.map { "\(Int($0.rounded())) RPM" } ?? "-- RPM"
+            headerTitle = "FanPulse · \(tempStr) · \(rpmStr)"
+        } else {
+            headerTitle = "FanPulse · \(tempStr) · \(s.monitorOnlyBadge)"
+        }
+        let headerItem = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
+        headerItem.isEnabled = false
+        menu.addItem(headerItem)
+        menu.addItem(.separator())
+
+        // Quick profile switcher (only on Macs with hardware fans)
+        if state.hasHardwareFans {
+            let profileHeader = NSMenuItem(title: s.quickMenuProfileHeader, action: nil, keyEquivalent: "")
+            profileHeader.isEnabled = false
+            menu.addItem(profileHeader)
+
+            for mode in ProfileMode.allCases {
+                let profileItem = NSMenuItem(
+                    title: mode.displayName,
+                    action: #selector(selectProfileFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                profileItem.target = self
+                profileItem.representedObject = mode.rawValue
+                profileItem.state = (state.preferences.profileMode == mode) ? .on : .off
+                menu.addItem(profileItem)
+            }
+
+            menu.addItem(.separator())
+
+            let toggleItem = NSMenuItem(
+                title: s.quickMenuToggleBuild,
+                action: #selector(toggleQuickProfileFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            toggleItem.target = self
+            menu.addItem(toggleItem)
+            menu.addItem(.separator())
+        }
+
+        // Launch at Login toggle
+        let loginItem = NSMenuItem(
+            title: s.launchAtLoginToggle,
+            action: #selector(toggleLaunchAtLoginFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        loginItem.target = self
+        loginItem.state = state.launchAtLoginStatus.isEnabled ? .on : .off
+        loginItem.isEnabled = (state.launchAtLoginStatus != .outsideAppBundle)
+        menu.addItem(loginItem)
+
+        menu.addItem(.separator())
+
+        let openItem = NSMenuItem(
+            title: s.quickMenuOpenPopover,
+            action: #selector(togglePopover(_:)),
+            keyEquivalent: ""
+        )
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let quitTitle = state.hasHardwareFans ? s.quitReturnAuto : s.quitSimple
+        let quitItem = NSMenuItem(
+            title: quitTitle,
+            action: #selector(quitFromMenu(_:)),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        item.menu = menu
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    @objc private func selectProfileFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = ProfileMode(rawValue: raw) else {
+            return
+        }
+        appState?.selectProfile(mode)
+    }
+
+    @objc private func toggleQuickProfileFromMenu(_ sender: NSMenuItem) {
+        appState?.toggleQuickProfile()
+    }
+
+    @objc private func toggleLaunchAtLoginFromMenu(_ sender: NSMenuItem) {
+        guard let state = appState else { return }
+        state.setLaunchAtLogin(!state.launchAtLoginStatus.isEnabled)
+    }
+
+    @objc private func quitFromMenu(_ sender: NSMenuItem) {
+        NSApp.terminate(nil)
     }
 
     public func popoverDidClose(_ notification: Notification) {

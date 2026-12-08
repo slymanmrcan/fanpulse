@@ -1,4 +1,4 @@
-.PHONY: help build test app install run probe probe-json clean
+.PHONY: help build test app install uninstall run probe probe-json clean
 
 APP_BUNDLE := dist/FanPulse.app
 VERSION := $(shell cat VERSION 2>/dev/null || echo 0.1.0)
@@ -9,6 +9,7 @@ help:
 	@echo "  make build       - Build debug binaries"
 	@echo "  make app         - Build & sign release bundle ($(APP_BUNDLE))"
 	@echo "  make install     - Build, sign & install to /Applications/FanPulse.app"
+	@echo "  make uninstall   - Quit app, unload helper, remove /Applications/FanPulse.app (PURGE=1 also wipes prefs & logs)"
 	@echo "  make run         - Build (if needed) and launch $(APP_BUNDLE)"
 	@echo "  make probe       - Run read-only fanpulse-probe CLI"
 	@echo "  make probe-json  - Run fanpulse-probe with JSON output"
@@ -25,6 +26,9 @@ app:
 
 install:
 	./scripts/bundle-app.sh --install
+
+uninstall:
+	./scripts/uninstall.sh $(if $(filter 1 true yes,$(PURGE)),--purge,)
 
 run: app
 	open "$(APP_BUNDLE)"

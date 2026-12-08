@@ -5,6 +5,7 @@ import HelperXPC
 import LoadSampler
 import MonitorAppCore
 import Observation
+import ServiceManagement
 import ThermalControlCore
 
 public enum MonitorTab: String, CaseIterable, Identifiable {
@@ -39,6 +40,9 @@ public final class MonitorAppState {
     public var preferences: MonitorPreferences {
         didSet {
             savePreferences()
+            if preferences.globalHotkeyEnabled != oldValue.globalHotkeyEnabled {
+                onGlobalHotkeyEnabledChanged?(preferences.globalHotkeyEnabled)
+            }
             let current = preferences
             Task { [weak self, poller] in
                 await poller.updatePreferences(current)
@@ -48,12 +52,21 @@ public final class MonitorAppState {
     }
     public var daemonStatus: HelperDaemonStatus
     public var daemonMessage: String?
+    public var launchAtLoginStatus: LaunchAtLoginStatus
+    public var launchAtLoginMessage: String?
     public var selectedTab: MonitorTab = .live
     public var isPopoverOpen: Bool = false
     public private(set) var isUIVisible: Bool = false
 
+    /// `false` once a hardware snapshot confirms the Mac has zero fans (e.g. MacBook Air).
+    public var hasHardwareFans: Bool {
+        guard let snapshot else { return true }
+        return !snapshot.fanSystem.fans.isEmpty
+    }
+
     private let poller: HardwarePoller
     private let daemonService: HelperDaemonService
+    private let launchAtLoginService: LaunchAtLoginService
     private let defaults: UserDefaults
     private var menuBarFormatter = MenuBarFormatter()
     private var pollingTask: Task<Void, Never>?
@@ -61,20 +74,24 @@ public final class MonitorAppState {
     private var wakeContinuation: CheckedContinuation<Void, Never>?
     private var onMenuBarTitleChanged: (@MainActor (String) -> Void)?
     private var onMenuBarSnapshotChanged: (@MainActor (MenuBarRenderData) -> Void)?
+    private var onGlobalHotkeyEnabledChanged: (@MainActor (Bool) -> Void)?
     private var didAttemptAutoReconcileHelper: Bool = false
     private var isReconcilingHelper: Bool = false
 
     public init(
         poller: HardwarePoller,
         daemonService: HelperDaemonService = HelperDaemonService(),
+        launchAtLoginService: LaunchAtLoginService = LaunchAtLoginService(),
         defaults: UserDefaults = .standard,
         onMenuBarTitleChanged: (@MainActor (String) -> Void)? = nil
     ) {
         self.poller = poller
         self.daemonService = daemonService
+        self.launchAtLoginService = launchAtLoginService
         self.defaults = defaults
         self.onMenuBarTitleChanged = onMenuBarTitleChanged
         self.daemonStatus = daemonService.status
+        self.launchAtLoginStatus = launchAtLoginService.status
 
         if let rawLang = defaults.string(forKey: Self.langKey),
            let savedLang = AppLanguage(rawValue: rawLang) {
@@ -97,6 +114,10 @@ public final class MonitorAppState {
 
     public func setMenuBarSnapshotHandler(_ handler: @escaping @MainActor (MenuBarRenderData) -> Void) {
         self.onMenuBarSnapshotChanged = handler
+    }
+
+    public func setGlobalHotkeyHandler(_ handler: @escaping @MainActor (Bool) -> Void) {
+        self.onGlobalHotkeyEnabledChanged = handler
     }
 
     public func start() {
@@ -131,6 +152,7 @@ public final class MonitorAppState {
         }
         if open {
             daemonStatus = daemonService.status
+            launchAtLoginStatus = launchAtLoginService.status
             wakePollingLoop()
         } else {
             setUIVisible(false)
@@ -171,7 +193,48 @@ public final class MonitorAppState {
     // MARK: - Profile & Helper Actions
 
     public func selectProfile(_ mode: ProfileMode) {
+        guard hasHardwareFans || mode == .silent else { return }
         preferences.profileMode = mode
+    }
+
+    /// Toggles between `Silent` (macOS Auto) and `Aggressive / Build` (proactive cooling).
+    public func toggleQuickProfile() {
+        guard hasHardwareFans else { return }
+        if preferences.profileMode == .silent {
+            preferences.profileMode = .aggressiveBuild
+        } else {
+            preferences.profileMode = .silent
+        }
+    }
+
+    public func refreshLaunchAtLoginStatus() {
+        launchAtLoginStatus = launchAtLoginService.status
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        guard launchAtLoginService.isRunningInsideAppBundle else {
+            launchAtLoginStatus = .outsideAppBundle
+            launchAtLoginMessage = strings.launchAtLoginOutsideBundle
+            return
+        }
+        do {
+            try launchAtLoginService.setEnabled(enabled)
+            launchAtLoginStatus = launchAtLoginService.status
+            if launchAtLoginStatus == .requiresApproval {
+                launchAtLoginMessage = strings.launchAtLoginNeedsApproval
+                SMAppService.openSystemSettingsLoginItems()
+            } else {
+                launchAtLoginMessage = nil
+            }
+        } catch {
+            launchAtLoginStatus = launchAtLoginService.status
+            if launchAtLoginStatus == .requiresApproval {
+                launchAtLoginMessage = strings.launchAtLoginNeedsApproval
+                SMAppService.openSystemSettingsLoginItems()
+            } else {
+                launchAtLoginMessage = strings.launchAtLoginError(error.localizedDescription)
+            }
+        }
     }
 
     public func setManualTarget(fanIndex: Int, rpm: Double) {
@@ -185,13 +248,22 @@ public final class MonitorAppState {
         do {
             try daemonService.register()
             daemonStatus = daemonService.status
-            daemonMessage = daemonStatus == .requiresApproval
-                ? strings.helperApprovalNeededMessage
-                : strings.helperRegisteredMessage
+            if daemonStatus == .requiresApproval {
+                daemonMessage = strings.helperApprovalNeededMessage
+                SMAppService.openSystemSettingsLoginItems()
+            } else {
+                daemonMessage = strings.helperRegisteredMessage
+            }
             refreshHelperStatus()
         } catch {
             daemonStatus = daemonService.status
-            daemonMessage = strings.helperRegisterError(error.localizedDescription)
+            if daemonStatus == .requiresApproval {
+                daemonMessage = strings.helperApprovalNeededMessage
+                SMAppService.openSystemSettingsLoginItems()
+                refreshHelperStatus()
+            } else {
+                daemonMessage = strings.helperRegisterError(error.localizedDescription)
+            }
         }
     }
 
