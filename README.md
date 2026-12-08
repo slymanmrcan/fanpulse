@@ -87,7 +87,7 @@ See [SECURITY.md](SECURITY.md) for full details and vulnerability reporting.
 ### Build & Install
 
 ```bash
-git clone https://github.com/<your-username>/fanpulse.git
+git clone https://github.com/slymanmrcan/fanpulse.git
 cd fanpulse
 
 # Run all unit tests (no root required)

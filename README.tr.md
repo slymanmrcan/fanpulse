@@ -87,7 +87,7 @@ Detaylar ve güvenlik açığı bildirimi için [SECURITY.md](SECURITY.md) dosya
 ### Derleme & Kurulum
 
 ```bash
-git clone https://github.com/<kullanici-adin>/fanpulse.git
+git clone https://github.com/slymanmrcan/fanpulse.git
 cd fanpulse
 
 # Tüm birim testlerini çalıştır (root gerekmez)
