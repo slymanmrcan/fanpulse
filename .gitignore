@@ -1,0 +1,29 @@
+# Build artifacts
+.build/
+.swiftpm/
+dist/
+*.xcodeproj
+*.xcworkspace
+
+# Reference research repositories (kept locally, excluded from git)
+research/
+
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Editor & IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Signing & local secrets
+*.p12
+*.cer
+*.mobileprovision
+.env
+.env.local

@@ -1,0 +1,175 @@
+import Foundation
+import HelperXPC
+import MonitorAppCore
+
+/// User-selectable UI language (persisted in UserDefaults; switches live without restart).
+public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case english
+    case turkish
+
+    public var id: String { rawValue }
+
+    public enum Resolved: Sendable, Equatable {
+        case en
+        case tr
+    }
+
+    public var resolved: Resolved {
+        switch self {
+        case .english:
+            return .en
+        case .turkish:
+            return .tr
+        case .system:
+            let preferred = Locale.preferredLanguages.first?.lowercased() ?? "en"
+            return preferred.hasPrefix("tr") ? .tr : .en
+        }
+    }
+}
+
+/// Centralized EN / TR strings for FanPulse UI.
+public struct AppStrings: Sendable {
+    public let lang: AppLanguage.Resolved
+
+    public init(_ language: AppLanguage) {
+        self.lang = language.resolved
+    }
+
+    private func t(_ en: String, _ tr: String) -> String {
+        lang == .tr ? tr : en
+    }
+
+    // MARK: - Tabs & Language Picker
+
+    public func tabTitle(_ tab: MonitorTab) -> String {
+        switch tab {
+        case .live: return t("Live", "Canlı")
+        case .curve: return t("Curve", "Eğri")
+        case .settings: return t("Settings", "Ayarlar")
+        }
+    }
+
+    public func languageOptionTitle(_ option: AppLanguage) -> String {
+        switch option {
+        case .system: return t("System", "Sistem")
+        case .english: return "English"
+        case .turkish: return "Türkçe"
+        }
+    }
+
+    // MARK: - Header & Profiles
+
+    public var emergencyMaxBadge: String { t("EMERGENCY MAX", "ACİL MAX") }
+    public var powerBattery: String { t("Battery", "Batarya") }
+    public var powerAC: String { t("AC Power", "AC Güç") }
+    public var pollingPaused: String { t("Paused", "Duraklatıldı") }
+    public var noHardwareFan: String { t("No hardware fan detected", "Donanım fanı algılanmadı") }
+    public var offlineFooter: String { t("Offline · Zero Telemetry", "Çevrimdışı · Sıfır Telemetri") }
+    public var quitReturnAuto: String { t("Quit (Restore Auto)", "Çıkış (Otomatiğe Dön)") }
+
+    public func profileDescription(_ mode: ProfileMode) -> String {
+        switch mode {
+        case .silent:
+            return t("100% macOS automatic fan control (F*Md=0)", "100% macOS otomatik kontrol (F*Md=0)")
+        case .balanced:
+            return t("Mildly proactive, 62°C ramp, 90°C 100%", "Hafif proaktif, 62°C tırmanış, 90°C %100")
+        case .aggressiveBuild:
+            return t("Load >55% (4s) pre-spin, 84°C 100%, 15s cooldown", "Yük >%55 (4s) ön-devir, 84°C %100, 15s soğuma")
+        case .custom:
+            return t("Custom temperature curve & load sensitivity", "Özel sıcaklık eğrisi ve yük hassasiyeti")
+        case .manual:
+            return t("Fixed target RPM (thermal safety floor active)", "Sabit hedef RPM (güvenlik tavanı aktif)")
+        }
+    }
+
+    // MARK: - Live Tab
+
+    public var chartTemperature: String { t("Temperature", "Sıcaklık") }
+    public var chartSystemLoad: String { t("System Load", "Sistem Yükü") }
+    public var chartFanSpeed: String { t("Fan Speed", "Fan Hızı") }
+    public var fanActualLabel: String { t("Actual", "Gerçek") }
+    public var fanTargetLabel: String { t("Target", "Hedef") }
+    public var batterySensorLabel: String { t("Battery", "Batarya") }
+
+    public func sensorSummaryTitle(count: Int) -> String {
+        t("Sensor Summary (\(count) active sensors)", "Sensör Özeti (\(count) aktif sensör)")
+    }
+
+    // MARK: - Curve Editor
+
+    public var temperatureCurveTitle: String { t("Temperature Curve", "Sıcaklık Eğrisi") }
+    public var interpolationLabel: String { t("Interpolation", "İnterpolasyon") }
+    public var linearLabel: String { t("Linear", "Lineer") }
+    public var emergencyAxisLabel: String { t("95°C Emergency", "95°C Acil") }
+    public var loadFeedforwardToggle: String { t("Load Feedforward", "Yük Ön-Beslemesi (Feedforward)") }
+    public var cpuGpuThreshold: String { t("CPU/GPU Threshold", "CPU/GPU Eşiği") }
+    public var sustainDuration: String { t("Sustain Window", "Sustain Süresi") }
+    public var preSpinFloor: String { t("Pre-Spin Floor", "Ön-Devir Tabanı") }
+    public var rateBoostToggle: String { t("Rapid-Rise Boost (dT/dt ≥ 2.5°C/s)", "Hızlı Artış Desteği (dT/dt ≥ 2.5°C/s)") }
+    public var cooldownDelay: String { t("Cooldown Hold", "Soğuma Beklemesi") }
+    public var secondsUnit: String { t("s", "sn") }
+
+    // MARK: - Settings Tab
+
+    public var languageSectionTitle: String { t("Language", "Dil") }
+    public var menuBarSectionTitle: String { t("Menu Bar Indicators", "Menü Çubuğu Göstergeleri") }
+    public var toggleTemperature: String { t("Temperature (°C)", "Sıcaklık (°C)") }
+    public var toggleCPULoad: String { t("CPU Load (%)", "CPU Yükü (%)") }
+    public var toggleGPULoad: String { t("GPU Load (%)", "GPU Yükü (%)") }
+    public var toggleFanRPM: String { t("Fan Speed (RPM)", "Fan Hızı (RPM)") }
+    public var pollingSectionTitle: String { t("Power-Efficient Polling", "Güç Verimli Tarama Sıklığı") }
+    public var acPollingInterval: String { t("AC Power Interval", "AC Güç Aralığı") }
+    public var pollingFootnote: String {
+        t(
+            "Automatically 10s on battery · Pauses completely in Silent mode when hidden with no menu bar metrics.",
+            "Bataryada otomatik 10 sn · Silent + kapalıyken metrik yoksa duraklatılır."
+        )
+    }
+
+    // MARK: - Helper Status
+
+    public var helperTitle: String { t("Privileged Helper (SMAppService)", "Privileged Helper (SMAppService)") }
+    public var helperInstallButton: String { t("Install / Enable", "Kur / Etkinleştir") }
+    public var helperRemoveButton: String { t("Remove", "Kaldır") }
+    public var helperLoginItemsButton: String { t("Login Items", "Giriş Öğeleri") }
+    public var helperRefreshHelp: String { t("Refresh helper status", "Helper durumunu yenile") }
+    public var helperAutoNoHold: String { t("Auto (No Hold)", "Otomatik (Hold Yok)") }
+    public var helperThermalFloorEmergency: String { t("EMERGENCY OVERRIDE (≥95°C)", "ACİL OVERRIDE (≥95°C)") }
+    public var helperThermalFloorReady: String { t("Armed (Standby)", "Hazır (Beklemede)") }
+    public var ringBufferMemoryLabel: String { t("RingBuffer Memory Usage", "RingBuffer Bellek Kullanımı") }
+
+    public func helperActiveHold(ownerPID: Int32) -> String {
+        t("Active Hold (PID \(ownerPID))", "Aktif Hold (PID \(ownerPID))")
+    }
+
+    public func helperStatusBadge(_ status: HelperDaemonStatus) -> String {
+        switch status {
+        case .enabled: return t("Enabled", "Etkin")
+        case .requiresApproval: return t("Needs Approval", "Onay Gerekli")
+        case .notRegistered: return t("Not Installed", "Kurulu Değil")
+        case .notFound: return t("Outside Bundle", "Bundle Dışı")
+        case .unknown: return t("Unknown", "Bilinmiyor")
+        }
+    }
+
+    public var helperApprovalNeededMessage: String {
+        t("Approve in System Settings → Login Items.", "Sistem Ayarları → Giriş Öğeleri bölümünden onaylayın.")
+    }
+
+    public var helperRegisteredMessage: String {
+        t("Helper registered successfully.", "Helper başarıyla kaydedildi.")
+    }
+
+    public func helperRegisterError(_ description: String) -> String {
+        t("Registration error: \(description)", "Kayıt hatası: \(description)")
+    }
+
+    public var helperUnregisteredMessage: String {
+        t("Helper unregistered.", "Helper kaydı kaldırıldı.")
+    }
+
+    public func helperUnregisterError(_ description: String) -> String {
+        t("Removal error: \(description)", "Kaldırma hatası: \(description)")
+    }
+}

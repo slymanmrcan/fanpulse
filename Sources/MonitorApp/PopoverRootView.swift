@@ -1,0 +1,458 @@
+import HardwareSensors
+import MonitorAppCore
+import SwiftUI
+import ThermalControlCore
+
+public struct PopoverRootView: View {
+    @Bindable public var state: MonitorAppState
+    public let onQuit: () -> Void
+
+    private static let appVersion: String = {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+    }()
+
+    public init(state: MonitorAppState, onQuit: @escaping () -> Void) {
+        self.state = state
+        self.onQuit = onQuit
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            headerSection
+            profileSelectorSection
+
+            if state.preferences.profileMode == .manual {
+                manualFanControlSection
+            }
+
+            Picker("Tab", selection: $state.selectedTab) {
+                ForEach(MonitorTab.allCases) { tab in
+                    Text(state.strings.tabTitle(tab)).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            ScrollView {
+                switch state.selectedTab {
+                case .live:
+                    liveTabContent
+                case .curve:
+                    FanCurveEditorView(
+                        settings: $state.preferences.customCurve,
+                        currentTempCelsius: state.snapshot?.primaryDieCelsius,
+                        strings: state.strings,
+                        onActivateCustom: {
+                            if state.preferences.profileMode != .custom {
+                                state.selectProfile(.custom)
+                            }
+                        }
+                    )
+                case .settings:
+                    settingsTabContent
+                }
+            }
+            .scrollIndicators(.hidden)
+            .frame(maxHeight: .infinity)
+
+            Divider()
+
+            HStack(spacing: 6) {
+                Image(systemName: "lock.shield")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text("\(state.strings.offlineFooter) · v\(Self.appVersion)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(state.strings.quitReturnAuto) {
+                    onQuit()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.red)
+            }
+        }
+        .padding(14)
+        .frame(width: 404, height: 610)
+        .whileVisible(isContainerOpen: state.isPopoverOpen) { visible in
+            state.setUIVisible(visible)
+        }
+    }
+
+    // MARK: - Header Card
+
+    private var headerSection: some View {
+        let snap = state.snapshot
+        let temp = snap?.primaryDieCelsius
+        let tempText = temp.map { String(format: "%.1f°C", $0) } ?? "--.-°C"
+        let cpuText = snap?.load.cpuPercent.map { "\(Int($0.rounded()))%" } ?? "--%"
+        let gpuText = snap?.load.gpuPercent.map { "\(Int($0.rounded()))%" } ?? "--%"
+        let rpmText = snap?.primaryFanRPM.map { "\(Int($0.rounded()))" } ?? "--"
+        let thermalDotColor: Color = {
+            guard let temp else { return .secondary }
+            if temp >= 85 { return .red }
+            if temp >= 65 { return .orange }
+            return .green
+        }()
+
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(thermalDotColor)
+                        .frame(width: 8, height: 8)
+                    Text(tempText)
+                        .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
+                    if let eval = snap?.evaluation, case .emergencyMax = eval.safetyDecision {
+                        Text(state.strings.emergencyMaxBadge)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.red, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Label("CPU \(cpuText)", systemImage: "cpu")
+                    Label("GPU \(gpuText)", systemImage: "square.grid.2x2")
+                    Label("\(rpmText) RPM", systemImage: "fan")
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 5) {
+                let isBattery = snap?.powerSource == .battery
+                let powerIcon = isBattery ? "battery.75percent" : "bolt.fill"
+                let powerLabel = isBattery ? state.strings.powerBattery : state.strings.powerAC
+                let intervalLabel = snap?.effectivePollIntervalSeconds.map {
+                    String(format: "%.0f%@", $0, state.strings.secondsUnit)
+                } ?? state.strings.pollingPaused
+
+                HStack(spacing: 4) {
+                    Image(systemName: powerIcon)
+                        .font(.system(size: 9))
+                    Text("\(powerLabel) · \(intervalLabel)")
+                        .font(.caption2.monospacedDigit())
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(.primary.opacity(0.06), in: Capsule())
+
+                Text(state.preferences.profileMode.displayName)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    // MARK: - One-Click Profile Selector
+
+    private var profileSelectorSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                ForEach(ProfileMode.allCases) { mode in
+                    let isSelected = state.preferences.profileMode == mode
+                    Button {
+                        state.selectProfile(mode)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: iconName(for: mode))
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                            Text(shortTitle(for: mode))
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                        }
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.82))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .background(
+                        isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.045),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(isSelected ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.07), lineWidth: 1)
+                    )
+                }
+            }
+            Text(state.strings.profileDescription(state.preferences.profileMode))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    private func shortTitle(for mode: ProfileMode) -> String {
+        switch mode {
+        case .silent: return "Silent"
+        case .balanced: return "Balanced"
+        case .aggressiveBuild: return "Build"
+        case .custom: return "Custom"
+        case .manual: return "Manual"
+        }
+    }
+
+    private func iconName(for mode: ProfileMode) -> String {
+        switch mode {
+        case .silent: return "leaf"
+        case .balanced: return "gauge.medium"
+        case .aggressiveBuild: return "flame"
+        case .custom: return "slider.horizontal.3"
+        case .manual: return "dial.medium"
+        }
+    }
+
+    // MARK: - Manual RPM Sliders
+
+    private var manualFanControlSection: some View {
+        let fans = state.snapshot?.fanSystem.fans ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            if fans.isEmpty {
+                Text(state.strings.noHardwareFan)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(fans, id: \.index) { fan in
+                    let minRPM = max(0.0, fan.minRPM)
+                    let maxRPM = max(minRPM + 100.0, fan.maxRPM)
+                    let currentTarget = state.preferences.manualTargetsRPM[fan.index] ?? fan.actualRPM
+                    let binding = Binding<Double>(
+                        get: { min(maxRPM, max(minRPM, currentTarget)) },
+                        set: { state.setManualTarget(fanIndex: fan.index, rpm: $0) }
+                    )
+                    HStack(spacing: 8) {
+                        Text(fan.label)
+                            .font(.caption2.weight(.medium))
+                            .frame(width: 56, alignment: .leading)
+                        Slider(value: binding, in: minRPM...maxRPM, step: 50)
+                        Text("\(Int(binding.wrappedValue.rounded())) RPM")
+                            .font(.caption2.monospacedDigit())
+                            .frame(width: 64, alignment: .trailing)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Live Tab
+
+    private var liveTabContent: some View {
+        let history = state.chartHistory
+        let maxFanRPM = max(2500.0, (state.snapshot?.fanSystem.fans.map(\.maxRPM).max() ?? 4900.0))
+
+        return VStack(alignment: .leading, spacing: 9) {
+            LiveSparklineChartView(
+                title: state.strings.chartTemperature,
+                systemImage: "thermometer.medium",
+                unit: "°C",
+                yMin: 25,
+                yMax: 105,
+                guideLineValue: 95,
+                guideLineColor: .red.opacity(0.55),
+                series: [
+                    ChartSeriesStyle(label: "CPU", points: history.cpuTemp, color: .orange),
+                    ChartSeriesStyle(label: "GPU", points: history.gpuTemp, color: .purple),
+                ]
+            )
+
+            LiveSparklineChartView(
+                title: state.strings.chartSystemLoad,
+                systemImage: "cpu",
+                unit: "%",
+                yMin: 0,
+                yMax: 100,
+                guideLineValue: state.preferences.customCurve.cpuLoadThresholdPercent,
+                guideLineColor: .blue.opacity(0.4),
+                series: [
+                    ChartSeriesStyle(label: "CPU", points: history.cpuLoad, color: .blue),
+                    ChartSeriesStyle(label: "GPU", points: history.gpuLoad, color: .teal),
+                ]
+            )
+
+            LiveSparklineChartView(
+                title: state.strings.chartFanSpeed,
+                systemImage: "fan",
+                unit: " RPM",
+                yMin: 0,
+                yMax: maxFanRPM,
+                series: [
+                    ChartSeriesStyle(label: state.strings.fanActualLabel, points: history.fanActualRPM, color: .green),
+                    ChartSeriesStyle(label: state.strings.fanTargetLabel, points: history.fanTargetRPM, color: .mint, dashed: true),
+                ]
+            )
+
+            if let snap = state.snapshot, !snap.temperatures.isEmpty {
+                sensorSummaryGrid(snap.temperatures)
+            }
+        }
+    }
+
+    private func sensorSummaryGrid(_ readings: [TemperatureReading]) -> some View {
+        let agg = SensorAggregator.aggregate(readings)
+        let rows: [(String, Double)] = [
+            ("CPU P-Core", agg.cpuP),
+            ("CPU E-Core", agg.cpuE),
+            ("GPU", agg.gpu),
+            ("SSD / NAND", agg.storage),
+            (state.strings.batterySensorLabel, agg.battery),
+        ].compactMap { label, value in
+            value.map { (label, $0) }
+        }
+
+        let columns = [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10),
+        ]
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "sensor.tag.radiowaves.forward")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(state.strings.sensorSummaryTitle(count: readings.count))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(rows, id: \.0) { label, value in
+                    HStack {
+                        Text(label)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(String(format: "%.1f°C", value))
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Settings & Helper Tab
+
+    private var settingsTabContent: some View {
+        let s = state.strings
+        return VStack(alignment: .leading, spacing: 10) {
+            settingsCard {
+                VStack(alignment: .leading, spacing: 7) {
+                    Label(s.languageSectionTitle, systemImage: "globe")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker(s.languageSectionTitle, selection: $state.language) {
+                        ForEach(AppLanguage.allCases) { option in
+                            Text(s.languageOptionTitle(option)).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+            }
+
+            settingsCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(s.menuBarSectionTitle, systemImage: "menubar.rectangle")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Toggle(s.toggleTemperature, isOn: $state.preferences.menuBarDisplay.showTemperature)
+                    Toggle(s.toggleCPULoad, isOn: $state.preferences.menuBarDisplay.showCPULoad)
+                    Toggle(s.toggleGPULoad, isOn: $state.preferences.menuBarDisplay.showGPULoad)
+                    Toggle(s.toggleFanRPM, isOn: $state.preferences.menuBarDisplay.showFanRPM)
+                }
+                .font(.caption)
+            }
+
+            settingsCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(s.pollingSectionTitle, systemImage: "bolt.badge.clock")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text(s.acPollingInterval)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $state.preferences.pollingPolicy.acIntervalSeconds, in: 1...10, step: 1)
+                        Text("\(Int(state.preferences.pollingPolicy.acIntervalSeconds)) \(s.secondsUnit)")
+                            .font(.caption2.monospacedDigit())
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                    Text(s.pollingFootnote)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HelperStatusView(
+                daemonStatus: state.daemonStatus,
+                daemonMessage: state.daemonMessage,
+                helperState: state.snapshot?.helperState,
+                helperError: state.snapshot?.helperError,
+                historyMemoryBytes: state.chartHistory.estimatedMemoryBytes,
+                strings: s,
+                onRegister: { state.registerHelper() },
+                onUnregister: { state.unregisterHelper() },
+                onRefresh: { state.refreshHelperStatus() }
+            )
+        }
+    }
+
+    private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(.primary.opacity(0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(.primary.opacity(0.08), lineWidth: 1)
+            )
+    }
+}

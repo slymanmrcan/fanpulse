@@ -1,0 +1,425 @@
+import FanControlHelperCore
+import Foundation
+import HardwareSMC
+import HardwareSensors
+import HelperXPC
+import LoadSampler
+import MonitorAppCore
+import Synchronization
+import Testing
+import ThermalControlCore
+
+private struct FixedPowerSourceProvider: PowerSourceProvider {
+    let source: PowerSource
+    func currentPowerSource() -> PowerSource { source }
+}
+
+private final class FixedCPUTickProvider: CPUTickProvider, Sendable {
+    private let ticks = Mutex<[CPUTickSample]>([])
+
+    init(samples: [CPUTickSample]) {
+        self.ticks.withLock { $0 = samples }
+    }
+
+    func readCPUTicks() -> CPUTickSample? {
+        ticks.withLock { list in
+            guard !list.isEmpty else { return nil }
+            if list.count == 1 { return list[0] }
+            return list.removeFirst()
+        }
+    }
+}
+
+private struct FixedGPUProvider: GPUUtilizationProvider {
+    let percent: Double?
+    func readGPUUtilizationPercent() -> Double? { percent }
+}
+
+private struct EmptyHIDSource: HIDTemperatureSource {
+    var isAvailable: Bool { false }
+    func readEntries() -> [HIDTemperatureEntry] { [] }
+}
+
+private final class SpyFanCommandClient: FanCommandClient, Sendable {
+    struct Log: Sendable {
+        var setTargetsCalls: [[Int: Double]] = []
+        var heartbeatCount: Int = 0
+        var restoreCount: Int = 0
+        var invalidated: Bool = false
+        var activeHold: Bool = false
+        var lastTargets: [Int: Double] = [:]
+    }
+
+    private let log = Mutex(Log())
+
+    var snapshot: Log {
+        log.withLock { $0 }
+    }
+
+    private func makeState(hold: Bool, targets: [Int: Double]) -> HelperStateSnapshot {
+        HelperStateSnapshot(
+            hasActiveHold: hold,
+            ownerPID: hold ? 1234 : 0,
+            appliedTargets: targets,
+            thermalFloorActive: false,
+            thermalFloorMaxCelsius: nil,
+            isSleeping: false,
+            releasePending: false,
+            lastError: nil,
+            helperPID: 9999
+        )
+    }
+
+    func setFanTargets(_ targets: [Int: Double]) async throws(HelperXPCError) -> HelperCommandResponse {
+        let state = log.withLock { l -> HelperStateSnapshot in
+            l.setTargetsCalls.append(targets)
+            l.activeHold = true
+            l.lastTargets = targets
+            return makeState(hold: true, targets: targets)
+        }
+        return HelperCommandResponse(ok: true, appliedTargets: targets, state: state)
+    }
+
+    func heartbeat() async throws(HelperXPCError) -> HelperCommandResponse {
+        let state = log.withLock { l -> HelperStateSnapshot in
+            l.heartbeatCount += 1
+            return makeState(hold: l.activeHold, targets: l.lastTargets)
+        }
+        return HelperCommandResponse(ok: true, appliedTargets: state.appliedTargets, state: state)
+    }
+
+    func restoreAutomatic() async throws(HelperXPCError) -> HelperCommandResponse {
+        let state = log.withLock { l -> HelperStateSnapshot in
+            l.restoreCount += 1
+            l.activeHold = false
+            l.lastTargets = [:]
+            return makeState(hold: false, targets: [:])
+        }
+        return HelperCommandResponse(ok: true, appliedTargets: [:], state: state)
+    }
+
+    func getHelperState() async throws(HelperXPCError) -> HelperStateSnapshot {
+        log.withLock { makeState(hold: $0.activeHold, targets: $0.lastTargets) }
+    }
+
+    func invalidate() {
+        log.withLock { $0.invalidated = true }
+    }
+}
+
+private func makeMockM4Transport(cpuTemp: Double = 60.0, actualRPM: Double = 1000.0) -> InMemorySMCTransport {
+    let transport = InMemorySMCTransport()
+    transport.set(key: "FNum", type: .ui8, bytes: [1])
+    transport.setDouble(key: "F0Ac", type: .flt, value: actualRPM)
+    transport.setDouble(key: "F0Mn", type: .flt, value: 1000.0)
+    transport.setDouble(key: "F0Mx", type: .flt, value: 4900.0)
+    transport.setDouble(key: "F0Tg", type: .flt, value: 1000.0)
+    transport.set(key: "F0Md", type: .ui8, bytes: [0])
+    transport.setDouble(key: "Tp01", type: .flt, value: cpuTemp)
+    transport.setDouble(key: "Tg05", type: .flt, value: cpuTemp - 4.0)
+    return transport
+}
+
+@Suite("MonitorAppCore Tests")
+struct MonitorAppCoreTests {
+
+    @Test("RingBuffer wraps around chronologically and ThermalHistoryStore stays strictly under 0.5 MB")
+    func testRingBufferAndMemoryCeiling() {
+        var ring = RingBuffer<Int>(capacity: 4)
+        for i in 1...6 {
+            ring.append(i)
+        }
+        #expect(ring.count == 4)
+        #expect(ring.isFull)
+        #expect(ring.latest == 6)
+        #expect(ring.orderedElements() == [3, 4, 5, 6])
+
+        var store = ThermalHistoryStore(maxSeries: 32, capacityPerSeries: 512)
+        // Attempt to insert 50 distinct series with 600 samples each
+        for s in 0..<50 {
+            let key = "sensor:\(s)"
+            for i in 0..<600 {
+                store.record(seriesID: key, value: Double(i), timestamp: Double(i))
+            }
+        }
+
+        #expect(store.seriesCount == 32)
+        #expect(store.points(for: "sensor:49").count == 512)
+        #expect(store.points(for: "sensor:49").first?.value == 88.0)
+        #expect(store.points(for: "sensor:49").last?.value == 599.0)
+        #expect(store.estimatedMemoryBytes < 512 * 1024)
+        #expect(store.maxPossibleMemoryBytes < 512 * 1024)
+    }
+
+    @Test("PollingIntervalPolicy switches between 2s AC, 10s Battery, and nil pause when Silent + hidden + no menu bar metrics")
+    func testPollingIntervalPolicy() {
+        var policy = PollingIntervalPolicy(acIntervalSeconds: 2.0, batteryIntervalSeconds: 10.0)
+        let noMetrics = MenuBarDisplayOptions(showTemperature: false, showCPULoad: false, showGPULoad: false, showFanRPM: false)
+        let tempOnly = MenuBarDisplayOptions(showTemperature: true, showCPULoad: false, showGPULoad: false, showFanRPM: false)
+
+        // Silent + popover closed + no metrics -> paused (nil)
+        #expect(policy.effectiveInterval(powerSource: .ac, isAutomaticOnly: true, isPopoverVisible: false, menuBarOptions: noMetrics) == nil)
+        #expect(policy.effectiveInterval(powerSource: .battery, isAutomaticOnly: true, isPopoverVisible: false, menuBarOptions: noMetrics) == nil)
+
+        // Silent + popover open -> active
+        #expect(policy.effectiveInterval(powerSource: .ac, isAutomaticOnly: true, isPopoverVisible: true, menuBarOptions: noMetrics) == 2.0)
+        #expect(policy.effectiveInterval(powerSource: .battery, isAutomaticOnly: true, isPopoverVisible: true, menuBarOptions: noMetrics) == 10.0)
+
+        // Silent + popover closed + menu bar temp -> active
+        #expect(policy.effectiveInterval(powerSource: .ac, isAutomaticOnly: true, isPopoverVisible: false, menuBarOptions: tempOnly) == 2.0)
+        #expect(policy.effectiveInterval(powerSource: .battery, isAutomaticOnly: true, isPopoverVisible: false, menuBarOptions: tempOnly) == 10.0)
+
+        // Active control profile (not automatic-only) + popover closed + no metrics -> still polls
+        #expect(policy.effectiveInterval(powerSource: .ac, isAutomaticOnly: false, isPopoverVisible: false, menuBarOptions: noMetrics) == 2.0)
+
+        // Clamping AC interval to [1.0, 10.0]
+        policy.acIntervalSeconds = 0.2
+        #expect(policy.acIntervalSeconds == 1.0)
+        policy.acIntervalSeconds = 45.0
+        #expect(policy.acIntervalSeconds == 10.0)
+    }
+
+    @Test("VisibilityGate (WhileVisibleModifier) gates UI updates strictly on non-occluded open window")
+    func testVisibilityGate() {
+        var gate = VisibilityGate()
+        #expect(!gate.isEffectivelyVisible)
+
+        // Window visible, not occluded, but container closed -> still false
+        _ = gate.updateWindowState(attached: true, visible: true, occluded: false)
+        #expect(!gate.isEffectivelyVisible)
+
+        // Open container -> transitions to true
+        let becameVisible = gate.setContainerOpen(true)
+        #expect(becameVisible)
+        #expect(gate.isEffectivelyVisible)
+
+        // Window becomes occluded -> transitions to false
+        let becameOccluded = gate.updateWindowState(attached: true, visible: true, occluded: true)
+        #expect(becameOccluded)
+        #expect(!gate.isEffectivelyVisible)
+
+        // Window un-occluded -> transitions back to true
+        let unoccluded = gate.updateWindowState(attached: true, visible: true, occluded: false)
+        #expect(unoccluded)
+        #expect(gate.isEffectivelyVisible)
+
+        // Container closes -> transitions to false
+        let closed = gate.setContainerOpen(false)
+        #expect(closed)
+        #expect(!gate.isEffectivelyVisible)
+    }
+
+    @Test("MenuBarFormatter formats compactly and emits updates only when text changes")
+    func testMenuBarFormatter() {
+        var formatter = MenuBarFormatter()
+        let opts = MenuBarDisplayOptions(showTemperature: true, showCPULoad: true, showGPULoad: false, showFanRPM: true)
+
+        let first = formatter.nextTitleIfChanged(
+            primaryCelsius: 62.4,
+            cpuLoadPercent: 48.6,
+            gpuLoadPercent: 12.0,
+            primaryFanRPM: 2144.0,
+            options: opts
+        )
+        #expect(first == "62° C49% 2140")
+
+        // Identical rounded values -> suppressed (nil)
+        let second = formatter.nextTitleIfChanged(
+            primaryCelsius: 62.1,
+            cpuLoadPercent: 49.2,
+            gpuLoadPercent: 80.0,
+            primaryFanRPM: 2142.0,
+            options: opts
+        )
+        #expect(second == nil)
+
+        // Temperature changes -> emits new string
+        let third = formatter.nextTitleIfChanged(
+            primaryCelsius: 63.0,
+            cpuLoadPercent: 49.2,
+            gpuLoadPercent: 80.0,
+            primaryFanRPM: 2142.0,
+            options: opts
+        )
+        #expect(third == "63° C49% 2140")
+    }
+
+    @Test("HardwarePoller sends setFanTargets on change, heartbeats every 5s, restores automatic on Silent and gracefulShutdown")
+    func testHardwarePollerControlAndXPCFlow() async {
+        let transport = makeMockM4Transport(cpuTemp: 75.0, actualRPM: 1500.0)
+        let smc = SMCClient(transport: transport)
+        let reader = HardwareSensorReader(smc: smc, hid: EmptyHIDSource())
+        let loadSampler = SystemLoadSampler(
+            cpuProvider: FixedCPUTickProvider(samples: [
+                CPUTickSample(user: 100, system: 50, idle: 850, nice: 0),
+                CPUTickSample(user: 200, system: 100, idle: 900, nice: 0),
+            ]),
+            gpuProvider: FixedGPUProvider(percent: 15.0)
+        )
+        let spy = SpyFanCommandClient()
+        let prefs = MonitorPreferences(profileMode: .aggressiveBuild)
+
+        let poller = HardwarePoller(
+            sensorReader: reader,
+            loadSampler: loadSampler,
+            powerSourceProvider: FixedPowerSourceProvider(source: .ac),
+            commandClient: spy,
+            preferences: prefs,
+            heartbeatIntervalSeconds: 5.0
+        )
+
+        // Tick 1 at t=100s: initial Aggressive/Build target applied via XPC
+        let snap1 = await poller.pollOnce(now: 100.0)
+        #expect(snap1.primaryDieCelsius == 75.0)
+        #expect(spy.snapshot.setTargetsCalls.count == 1)
+        #expect(spy.snapshot.activeHold == true)
+
+        // Tick 2 at t=102s: steady temp, within deadband & < 5s heartbeat -> no new write or heartbeat
+        _ = await poller.pollOnce(now: 102.0)
+        #expect(spy.snapshot.heartbeatCount == 0)
+
+        // Tick 3 at t=106s (>= 5s since last target/heartbeat): heartbeat sent
+        _ = await poller.pollOnce(now: 106.0)
+        #expect(spy.snapshot.heartbeatCount >= 1 || spy.snapshot.setTargetsCalls.count >= 2)
+
+        // History recorded into bounded RingBuffer
+        let history = await poller.chartHistorySnapshot()
+        #expect(history.primaryTemp.count == 3)
+        #expect(history.fanActualRPM.count == 3)
+        #expect(history.estimatedMemoryBytes < 512 * 1024)
+
+        // Switch to Silent -> immediately restores automatic
+        var silentPrefs = prefs
+        silentPrefs.profileMode = .silent
+        await poller.updatePreferences(silentPrefs)
+        #expect(spy.snapshot.restoreCount == 1)
+        #expect(spy.snapshot.activeHold == false)
+
+        // Graceful shutdown -> restores automatic + invalidates XPC
+        await poller.gracefulShutdown()
+        #expect(spy.snapshot.invalidated == true)
+    }
+
+    @Test("HardwarePoller Manual mode clamps RPM to hardware bounds and still enforces 95°C emergency Max override")
+    func testManualModeClampAndEmergencyOverride() async {
+        let transport = makeMockM4Transport(cpuTemp: 55.0, actualRPM: 1200.0)
+        let smc = SMCClient(transport: transport)
+        let reader = HardwareSensorReader(smc: smc, hid: EmptyHIDSource())
+        let spy = SpyFanCommandClient()
+
+        var prefs = MonitorPreferences(profileMode: .manual)
+        prefs.manualTargetsRPM = [0: 9999.0] // above maxRPM (4900)
+
+        let poller = HardwarePoller(
+            sensorReader: reader,
+            loadSampler: SystemLoadSampler(
+                cpuProvider: FixedCPUTickProvider(samples: [CPUTickSample(user: 10, system: 5, idle: 85, nice: 0)]),
+                gpuProvider: FixedGPUProvider(percent: 0.0)
+            ),
+            powerSourceProvider: FixedPowerSourceProvider(source: .ac),
+            commandClient: spy,
+            preferences: prefs
+        )
+
+        // Clamped to hardware maxRPM = 4900
+        let snap1 = await poller.pollOnce(now: 10.0)
+        #expect(snap1.appliedTargetsRPM[0] == 4900.0)
+
+        // Lower manual target to 1500 RPM
+        prefs.manualTargetsRPM = [0: 1500.0]
+        await poller.updatePreferences(prefs)
+        let snap2 = await poller.pollOnce(now: 12.0)
+        #expect(snap2.appliedTargetsRPM[0] == 1500.0)
+
+        // Spike die temperature to 96°C -> SafetyPolicy forces 4900 RPM emergency override even in Manual mode
+        transport.setDouble(key: "Tp01", type: .flt, value: 96.0)
+        let snap3 = await poller.pollOnce(now: 14.0)
+        #expect(snap3.appliedTargetsRPM[0] == 4900.0)
+        if case .emergencyMax = snap3.evaluation?.safetyDecision {
+            // expected
+        } else {
+            Issue.record("Expected emergencyMax safety decision at 96°C in manual mode")
+        }
+    }
+
+    @Test("HardwarePoller integrates end-to-end with live anonymous XPC FanControlHelperServer")
+    func testEndToEndAnonymousXPCWithPoller() async throws {
+        struct StaticThermalSource: ThermalFloorTemperatureSource {
+            let maxDie: Double?
+            func readCriticalMaxCelsius() -> Double? { maxDie }
+        }
+
+        let transport = makeMockM4Transport(cpuTemp: 82.0, actualRPM: 1000.0)
+        let helperSMC = SMCClient(transport: transport)
+        let handoff = FanHandoff(client: helperSMC)
+        let controller = HelperController(
+            smcClient: helperSMC,
+            handoff: handoff,
+            thermalSource: StaticThermalSource(maxDie: 82.0)
+        )
+        let server = try HelperXPCServer(
+            anonymousWithSigningMode: .insecureAnonymousTestingOnly,
+            controller: controller
+        )
+        server.resume()
+        defer { server.invalidate() }
+
+        let xpcClient = try HelperXPCClient(endpoint: server.endpoint, signingMode: .insecureAnonymousTestingOnly)
+        let liveClient = LiveFanCommandClient(client: xpcClient)
+
+        let poller = HardwarePoller(
+            sensorReader: HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource()),
+            loadSampler: SystemLoadSampler(
+                cpuProvider: FixedCPUTickProvider(samples: [
+                    CPUTickSample(user: 0, system: 0, idle: 100, nice: 0),
+                    CPUTickSample(user: 80, system: 10, idle: 110, nice: 0),
+                ]),
+                gpuProvider: FixedGPUProvider(percent: 10.0)
+            ),
+            powerSourceProvider: FixedPowerSourceProvider(source: .ac),
+            commandClient: liveClient,
+            preferences: MonitorPreferences(profileMode: .aggressiveBuild)
+        )
+
+        let snap = await poller.pollOnce(now: 1.0)
+        #expect(snap.helperError == nil)
+        #expect(snap.helperState?.hasActiveHold == true)
+        #expect((snap.appliedTargetsRPM[0] ?? 0) > 2000.0)
+
+        // Verify helper wrote F0Md=1 to SMC
+        #expect((try? helperSMC.readUInt(key: "F0Md")) == 1)
+
+        // Graceful shutdown restores F0Md=0 automatically
+        await poller.gracefulShutdown()
+        #expect((try? helperSMC.readUInt(key: "F0Md")) == 0)
+    }
+
+    @Test("HardwarePoller caps active-control poll interval to heartbeatIntervalSeconds on battery to prevent watchdog expiry")
+    func testActiveControlHeartbeatMarginOnBattery() async {
+        let transport = makeMockM4Transport(cpuTemp: 60.0, actualRPM: 1200.0)
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+
+        // Battery power (10s default) + Aggressive profile -> must clamp to 5.0s heartbeat interval
+        let activePoller = HardwarePoller(
+            sensorReader: reader,
+            powerSourceProvider: FixedPowerSourceProvider(source: .battery),
+            preferences: MonitorPreferences(
+                profileMode: .aggressiveBuild,
+                pollingPolicy: PollingIntervalPolicy(acIntervalSeconds: 10.0, batteryIntervalSeconds: 10.0)
+            )
+        )
+        #expect(await activePoller.currentEffectivePollInterval() == HelperXPCConstants.defaultHeartbeatIntervalSeconds)
+
+        // Silent profile on battery with menu bar temp -> still uses full 10.0s battery interval
+        let silentPoller = HardwarePoller(
+            sensorReader: reader,
+            powerSourceProvider: FixedPowerSourceProvider(source: .battery),
+            preferences: MonitorPreferences(
+                profileMode: .silent,
+                menuBarDisplay: MenuBarDisplayOptions(showTemperature: true, showFanRPM: false),
+                pollingPolicy: PollingIntervalPolicy(acIntervalSeconds: 2.0, batteryIntervalSeconds: 10.0)
+            )
+        )
+        #expect(await silentPoller.currentEffectivePollInterval() == 10.0)
+    }
+}

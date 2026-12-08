@@ -1,0 +1,60 @@
+name: Bug Report
+description: Report a bug, unexpected fan behavior, or missing hardware sensor
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For **security vulnerabilities**, please use GitHub Private Security Advisories instead of a public issue (see `SECURITY.md`).
+
+  - type: input
+    id: fanpulse_version
+    attributes:
+      label: FanPulse Version
+      placeholder: e.g. 0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS Version
+      placeholder: e.g. macOS 15.3 (24D60)
+    validations:
+      required: true
+
+  - type: input
+    id: hardware_model
+    attributes:
+      label: Mac Model & Chip
+      description: Run `sysctl -n hw.model` in Terminal
+      placeholder: e.g. Mac16,10 (Mac mini M4)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Select profile '...'
+        2. Run workload '...'
+        3. Observe '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: Hardware Probe Output (optional but very helpful)
+      description: Run `fanpulse-probe --json --summary` and paste the output below.
+      render: json
