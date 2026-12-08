@@ -97,6 +97,21 @@ public struct RootThermalFloor: Sendable {
         }
 
         let currentTemp = source.readCriticalMaxCelsius()
+        return evaluate(hasActiveHold: hasActiveHold, currentTemp: currentTemp)
+    }
+
+    /// Evaluates thermal safety using a pre-sampled temperature reading (allowing callers to
+    /// perform SMC I/O outside state locks).
+    public mutating func evaluate(
+        hasActiveHold: Bool,
+        currentTemp: Double?
+    ) -> ThermalFloorAction {
+        guard hasActiveHold || isOverrideActive else {
+            lastObservedCelsius = nil
+            consecutiveMissingTicks = 0
+            return .idleSkipped
+        }
+
         lastObservedCelsius = currentTemp
 
         guard let temp = currentTemp, temp.isFinite else {

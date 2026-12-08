@@ -212,36 +212,47 @@ struct MonitorAppCoreTests {
     @Test("MenuBarFormatter formats compactly and emits updates only when text changes")
     func testMenuBarFormatter() {
         var formatter = MenuBarFormatter()
-        let opts = MenuBarDisplayOptions(showTemperature: true, showCPULoad: true, showGPULoad: false, showFanRPM: true)
+        let optsTwo = MenuBarDisplayOptions(showTemperature: true, showCPULoad: false, showGPULoad: false, showFanRPM: true)
 
-        let first = formatter.nextTitleIfChanged(
+        let firstTwo = formatter.nextTitleIfChanged(
             primaryCelsius: 62.4,
             cpuLoadPercent: 48.6,
             gpuLoadPercent: 12.0,
             primaryFanRPM: 2144.0,
-            options: opts
+            options: optsTwo
         )
-        #expect(first == "62° C49% 2140")
+        #expect(firstTwo == "62° · 2.1k")
 
         // Identical rounded values -> suppressed (nil)
-        let second = formatter.nextTitleIfChanged(
+        let secondTwo = formatter.nextTitleIfChanged(
             primaryCelsius: 62.1,
             cpuLoadPercent: 49.2,
             gpuLoadPercent: 80.0,
             primaryFanRPM: 2142.0,
-            options: opts
+            options: optsTwo
         )
-        #expect(second == nil)
+        #expect(secondTwo == nil)
 
-        // Temperature changes -> emits new string
+        // 3–4 metrics -> compact 2-row stacked layout
+        let optsThree = MenuBarDisplayOptions(showTemperature: true, showCPULoad: true, showGPULoad: false, showFanRPM: true)
         let third = formatter.nextTitleIfChanged(
             primaryCelsius: 63.0,
             cpuLoadPercent: 49.2,
             gpuLoadPercent: 80.0,
             primaryFanRPM: 2142.0,
-            options: opts
+            options: optsThree
         )
-        #expect(third == "63° C49% 2140")
+        #expect(third == "63° 2.1k\nC49%")
+
+        let optsFour = MenuBarDisplayOptions(showTemperature: true, showCPULoad: true, showGPULoad: true, showFanRPM: true)
+        let fourth = formatter.nextTitleIfChanged(
+            primaryCelsius: 61.4,
+            cpuLoadPercent: 18.0,
+            gpuLoadPercent: 6.0,
+            primaryFanRPM: 1000.0,
+            options: optsFour
+        )
+        #expect(fourth == "61° 1.0k\nC18% G6%")
     }
 
     @Test("HardwarePoller sends setFanTargets on change, heartbeats every 5s, restores automatic on Silent and gracefulShutdown")

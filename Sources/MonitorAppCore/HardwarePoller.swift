@@ -218,6 +218,22 @@ public actor HardwarePoller {
             )
         }
 
+        let fanModesByIndex: [Int: Int] = Dictionary(
+            uniqueKeysWithValues: fanSystem.fans.compactMap { fan in
+                fan.mode.map { (fan.index, $0) }
+            }
+        )
+
+        func hasHardwareModeDrift(for targets: [Int: Double]) -> Bool {
+            guard hasActiveHold else { return false }
+            for fanIndex in targets.keys {
+                if let mode = fanModesByIndex[fanIndex], mode != 1 {
+                    return true
+                }
+            }
+            return false
+        }
+
         let evaluation: ControlEvaluation?
         var appliedTargets: [Int: Double] = lastSentTargets
 
@@ -240,7 +256,11 @@ public actor HardwarePoller {
                 appliedTargets = [:]
 
             case .applyTargets(let targets, let shouldWrite, let isEmergency):
-                let targetsChanged = shouldWrite || !hasActiveHold || isEmergency || targets != lastSentTargets
+                let targetsChanged = shouldWrite
+                    || !hasActiveHold
+                    || isEmergency
+                    || targets != lastSentTargets
+                    || hasHardwareModeDrift(for: targets)
                 if targetsChanged && !targets.isEmpty {
                     await sendTargets(targets, now: now)
                 } else if hasActiveHold {
@@ -281,7 +301,10 @@ public actor HardwarePoller {
                         : (preferences.manualTargetsRPM[fan.index] ?? fan.minRPM)
                     targets[fan.index] = min(fan.maxRPM, max(fan.minRPM, desired))
                 }
-                let changed = !hasActiveHold || isEmergency || targets != lastSentTargets
+                let changed = !hasActiveHold
+                    || isEmergency
+                    || targets != lastSentTargets
+                    || hasHardwareModeDrift(for: targets)
                 evaluation = ControlEvaluation(
                     action: .applyTargets(targets: targets, shouldWrite: changed, isEmergency: isEmergency),
                     aggregates: aggregates,
@@ -339,6 +362,11 @@ public actor HardwarePoller {
             helperError: lastHelperError,
             effectivePollIntervalSeconds: effectiveInterval
         )
+    }
+
+    /// Returns the most recent helper XPC error message, if any.
+    public func currentHelperError() -> String? {
+        lastHelperError
     }
 
     /// Queries the privileged helper's live state (used by the Helper Status panel).

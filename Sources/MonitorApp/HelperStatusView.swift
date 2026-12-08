@@ -74,6 +74,8 @@ public struct HelperStatusView: View {
                     onRefresh()
                 } label: {
                     Image(systemName: "arrow.clockwise")
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .help(strings.helperRefreshHelp)
@@ -108,7 +110,8 @@ public struct HelperStatusView: View {
                 Text(err)
                     .font(.caption2)
                     .foregroundStyle(.orange)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack {

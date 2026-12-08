@@ -37,6 +37,7 @@ public final class HelperController: Sendable {
         var thermalFloor: RootThermalFloor
         var isSleeping: Bool = false
         var isTerminating: Bool = false
+        var inFlightTakeovers: Int = 0
         var wakeGeneration: UInt64 = 0
         var lifecycleGeneration: UInt64 = 0
         var lastError: String?
@@ -91,7 +92,7 @@ public final class HelperController: Sendable {
             let queue = self.timerQueue
             self.wakeScheduler = { delay, block in
                 if delay <= 0 {
-                    block()
+                    queue.async(execute: block)
                 } else {
                     queue.asyncAfter(deadline: .now() + delay, execute: block)
                 }
@@ -252,6 +253,7 @@ public final class HelperController: Sendable {
                 ))
             }
 
+            s.inFlightTakeovers += 1
             return .proceed(generation: s.lifecycleGeneration)
         }
 
@@ -260,6 +262,12 @@ public final class HelperController: Sendable {
                 return response
             }
             fatalError("Unreachable")
+        }
+
+        defer {
+            state.withLock { s in
+                s.inFlightTakeovers = max(0, s.inFlightTakeovers - 1)
+            }
         }
 
         // Execute potentially long (up to 20s) hardware takeover OUTSIDE `state` lock
@@ -301,6 +309,7 @@ public final class HelperController: Sendable {
         return state.withLock { s in
             switch acquireResult {
             case .success(let applied):
+                _ = s.sessions.recordHeartbeat(connectionID: connectionID, nowSeconds: clock.nowSeconds)
                 s.lastError = nil
                 return HelperCommandResponse(
                     ok: true,
@@ -463,7 +472,9 @@ public final class HelperController: Sendable {
 
             let now = clock.nowSeconds
             var expiredRelease = false
-            if !s.isSleeping, s.sessions.expireIfTimedOut(nowSeconds: now) != nil {
+            if !s.isSleeping,
+               s.inFlightTakeovers == 0,
+               s.sessions.expireIfTimedOut(nowSeconds: now) != nil {
                 s.lifecycleGeneration &+= 1
                 if !s.thermalFloor.isOverrideActive {
                     expiredRelease = true
@@ -503,13 +514,30 @@ public final class HelperController: Sendable {
             case releaseToAuto(reason: String)
         }
 
+        let shouldSample: Bool = state.withLock { s in
+            guard !s.isTerminating, !s.isSleeping else {
+                return false
+            }
+            if !s.sessions.hasActiveSession && !s.thermalFloor.isOverrideActive {
+                s.thermalFloor.reset()
+                return false
+            }
+            return true
+        }
+        guard shouldSample else {
+            return .idleSkipped
+        }
+
+        // Perform SMC/sensor read OUTSIDE `state` lock so sleep/terminate/status calls never block.
+        let sampledTemp = thermalSource.readCriticalMaxCelsius()
+
         let (action, op): (ThermalFloorAction, HardwareOp) = state.withLock { s in
             guard !s.isTerminating, !s.isSleeping else {
                 return (.idleSkipped, .none)
             }
 
             let hasActiveHold = s.sessions.hasActiveSession
-            let action = s.thermalFloor.evaluate(hasActiveHold: hasActiveHold, source: thermalSource)
+            let action = s.thermalFloor.evaluate(hasActiveHold: hasActiveHold, currentTemp: sampledTemp)
 
             switch action {
             case .idleSkipped, .nominal, .maintainEmergencyMax:

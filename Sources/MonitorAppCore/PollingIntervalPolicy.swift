@@ -22,7 +22,7 @@ public struct LivePowerSourceProvider: PowerSourceProvider, Sendable {
         guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {
             return .ac
         }
-        guard let providing = IOPSGetProvidingPowerSourceType(snapshot)?.takeRetainedValue() as String? else {
+        guard let providing = IOPSGetProvidingPowerSourceType(snapshot)?.takeUnretainedValue() as String? else {
             return .ac
         }
         if providing == kIOPSBatteryPowerValue {

@@ -40,10 +40,10 @@ public final class MonitorAppState {
         didSet {
             savePreferences()
             let current = preferences
-            Task { [poller] in
+            Task { [weak self, poller] in
                 await poller.updatePreferences(current)
+                self?.wakePollingLoop()
             }
-            wakePollingLoop()
         }
     }
     public var daemonStatus: HelperDaemonStatus
@@ -57,8 +57,12 @@ public final class MonitorAppState {
     private let defaults: UserDefaults
     private var menuBarFormatter = MenuBarFormatter()
     private var pollingTask: Task<Void, Never>?
+    private var sleepTask: Task<Void, Never>?
     private var wakeContinuation: CheckedContinuation<Void, Never>?
     private var onMenuBarTitleChanged: (@MainActor (String) -> Void)?
+    private var onMenuBarSnapshotChanged: (@MainActor (MenuBarRenderData) -> Void)?
+    private var didAttemptAutoReconcileHelper: Bool = false
+    private var isReconcilingHelper: Bool = false
 
     public init(
         poller: HardwarePoller,
@@ -91,12 +95,24 @@ public final class MonitorAppState {
         self.onMenuBarTitleChanged = handler
     }
 
+    public func setMenuBarSnapshotHandler(_ handler: @escaping @MainActor (MenuBarRenderData) -> Void) {
+        self.onMenuBarSnapshotChanged = handler
+    }
+
     public func start() {
         guard pollingTask == nil else { return }
         let initialPrefs = preferences
         pollingTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             await self.poller.updatePreferences(initialPrefs)
+            // Proactively verify helper XPC connectivity on launch and self-heal stale registrations.
+            if self.daemonService.status == .enabled {
+                let state = await self.poller.refreshHelperState()
+                let err = await self.poller.currentHelperError()
+                if state == nil, err != nil {
+                    await self.autoReconcileHelperIfNeeded()
+                }
+            }
             await self.runPollingLoop()
         }
     }
@@ -172,6 +188,7 @@ public final class MonitorAppState {
             daemonMessage = daemonStatus == .requiresApproval
                 ? strings.helperApprovalNeededMessage
                 : strings.helperRegisteredMessage
+            refreshHelperStatus()
         } catch {
             daemonStatus = daemonService.status
             daemonMessage = strings.helperRegisterError(error.localizedDescription)
@@ -185,6 +202,7 @@ public final class MonitorAppState {
                 try await self.daemonService.unregister()
                 self.daemonStatus = self.daemonService.status
                 self.daemonMessage = self.strings.helperUnregisteredMessage
+                self.refreshHelperStatus()
             } catch {
                 self.daemonStatus = self.daemonService.status
                 self.daemonMessage = self.strings.helperUnregisterError(error.localizedDescription)
@@ -196,7 +214,85 @@ public final class MonitorAppState {
         daemonStatus = daemonService.status
         Task { [weak self] in
             guard let self else { return }
-            _ = await self.poller.refreshHelperState()
+            let helperState = await self.poller.refreshHelperState()
+            let helperError = await self.poller.currentHelperError()
+            if let snap = self.snapshot {
+                self.snapshot = MonitorSnapshot(
+                    timestamp: snap.timestamp,
+                    temperatures: snap.temperatures,
+                    fanSystem: snap.fanSystem,
+                    load: snap.load,
+                    powerSource: snap.powerSource,
+                    profileMode: snap.profileMode,
+                    evaluation: snap.evaluation,
+                    appliedTargetsRPM: snap.appliedTargetsRPM,
+                    helperState: helperState,
+                    helperError: helperError,
+                    effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds
+                )
+            }
+            if helperError == nil {
+                self.daemonMessage = nil
+            }
+            self.wakePollingLoop()
+        }
+    }
+
+    /// Automatically unregisters and re-registers `SMAppService.daemon` once per launch
+    /// when the daemon is reported `.enabled` but XPC fails (e.g. after an ad-hoc rebuild changes CDHash).
+    private func autoReconcileHelperIfNeeded() async {
+        guard !didAttemptAutoReconcileHelper, !isReconcilingHelper else { return }
+        guard daemonService.status == .enabled else { return }
+        didAttemptAutoReconcileHelper = true
+        isReconcilingHelper = true
+        defer { isReconcilingHelper = false }
+
+        do {
+            try await daemonService.unregister()
+            // Give launchd / smd a brief settle window to tear down the previous daemon before re-registering.
+            _ = try? await Task.sleep(for: .milliseconds(500))
+
+            var registered = false
+            for attempt in 0..<3 {
+                do {
+                    try daemonService.register()
+                    registered = true
+                    break
+                } catch {
+                    if attempt < 2 {
+                        _ = try? await Task.sleep(for: .milliseconds(700))
+                    } else {
+                        throw error
+                    }
+                }
+            }
+
+            daemonStatus = daemonService.status
+            if registered {
+                _ = try? await Task.sleep(for: .milliseconds(300))
+            }
+            let helperState = await poller.refreshHelperState()
+            let helperError = await poller.currentHelperError()
+            if helperState != nil && helperError == nil {
+                daemonMessage = nil
+            }
+            if let snap = self.snapshot {
+                self.snapshot = MonitorSnapshot(
+                    timestamp: snap.timestamp,
+                    temperatures: snap.temperatures,
+                    fanSystem: snap.fanSystem,
+                    load: snap.load,
+                    powerSource: snap.powerSource,
+                    profileMode: snap.profileMode,
+                    evaluation: snap.evaluation,
+                    appliedTargetsRPM: snap.appliedTargetsRPM,
+                    helperState: helperState,
+                    helperError: helperError,
+                    effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds
+                )
+            }
+        } catch {
+            daemonStatus = daemonService.status
         }
     }
 
@@ -211,6 +307,26 @@ public final class MonitorAppState {
                 let history: ChartHistorySnapshot? = isUIVisible
                     ? await poller.chartHistorySnapshot()
                     : nil
+
+                // Self-heal stale helper registration if XPC rejected due to signature/CDHash drift.
+                if latest.helperState == nil,
+                   let err = latest.helperError,
+                   err.localizedCaseInsensitiveContains("unavailable") || err.localizedCaseInsensitiveContains("iletişim") {
+                    await autoReconcileHelperIfNeeded()
+                }
+
+                let primaryFan = latest.fanSystem.fans.first
+                onMenuBarSnapshotChanged?(
+                    MenuBarRenderData(
+                        primaryCelsius: latest.primaryDieCelsius,
+                        cpuLoadPercent: latest.load.cpuPercent,
+                        gpuLoadPercent: latest.load.gpuPercent,
+                        fanRPM: primaryFan?.actualRPM,
+                        fanMinRPM: primaryFan?.minRPM ?? 1000.0,
+                        fanMaxRPM: primaryFan?.maxRPM ?? 4900.0,
+                        options: preferences.menuBarDisplay
+                    )
+                )
 
                 // Always update menu bar title ONLY if the formatted string changed.
                 if let changedTitle = menuBarFormatter.nextTitleIfChanged(
@@ -234,6 +350,17 @@ public final class MonitorAppState {
                 await sleepOrWake(seconds: interval)
             } else {
                 // Silent mode + popover closed + no menu bar live metrics: 0% CPU idle pause.
+                onMenuBarSnapshotChanged?(
+                    MenuBarRenderData(
+                        primaryCelsius: nil,
+                        cpuLoadPercent: nil,
+                        gpuLoadPercent: nil,
+                        fanRPM: nil,
+                        fanMinRPM: 1000.0,
+                        fanMaxRPM: 4900.0,
+                        options: preferences.menuBarDisplay
+                    )
+                )
                 if let cleared = menuBarFormatter.nextTitleIfChanged(
                     primaryCelsius: nil,
                     cpuLoadPercent: nil,
@@ -250,28 +377,34 @@ public final class MonitorAppState {
 
     private func sleepOrWake(seconds: Double) async {
         let clamped = max(0.25, seconds)
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try? await Task.sleep(for: .seconds(clamped))
-            }
-            group.addTask { [weak self] in
-                await self?.waitUntilWoken()
-            }
-            _ = await group.next()
-            group.cancelAll()
+        let task = Task<Void, Never> {
+            _ = try? await Task.sleep(for: .seconds(clamped))
+        }
+        sleepTask = task
+        await task.value
+        if sleepTask == task {
+            sleepTask = nil
         }
     }
 
     private func waitUntilWoken() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            if let existing = wakeContinuation {
-                existing.resume()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if let existing = wakeContinuation {
+                    existing.resume()
+                }
+                wakeContinuation = continuation
             }
-            wakeContinuation = continuation
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.wakePollingLoop()
+            }
         }
     }
 
     private func wakePollingLoop() {
+        sleepTask?.cancel()
+        sleepTask = nil
         if let cont = wakeContinuation {
             wakeContinuation = nil
             cont.resume()

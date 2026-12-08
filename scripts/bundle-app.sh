@@ -182,10 +182,15 @@ echo "    FanPulse.app CDHash:     ${APP_CDHASH}"
 echo "    FanControlHelper CDHash: ${HELPER_CDHASH}"
 
 if [[ "${1:-}" == "--install" ]]; then
+    echo "==> Stopping any running FanPulse instance before install..."
+    pkill -x FanPulse 2>/dev/null || true
+    sleep 0.4
     echo "==> Installing to /Applications/${APP_NAME}..."
     rm -rf "/Applications/${APP_NAME}"
     cp -R "${APP_DIR}" "/Applications/${APP_NAME}"
     echo "==> Installed: /Applications/${APP_NAME}"
+    echo "    Note: After rebuilding ad-hoc signed builds, launch /Applications/${APP_NAME}"
+    echo "    and toggle Remove -> Install / Enable in Settings if Helper XPC reports a signature mismatch."
 else
     echo "==> Bundle ready: ${APP_DIR}"
     echo "    To install to /Applications: ./scripts/bundle-app.sh --install"

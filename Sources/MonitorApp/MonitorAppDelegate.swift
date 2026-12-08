@@ -44,8 +44,8 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
         )
 
         let state = MonitorAppState(poller: poller)
-        state.setMenuBarTitleHandler { [weak self] newTitle in
-            self?.updateStatusItemTitle(newTitle)
+        state.setMenuBarSnapshotHandler { [weak self] renderData in
+            self?.updateStatusItem(with: renderData)
         }
         self.appState = state
 
@@ -119,20 +119,24 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "fan.fill", accessibilityDescription: "FanPulse")
-            button.imagePosition = .imageLeading
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            button.imagePosition = .imageOnly
+            button.title = ""
             button.action = #selector(togglePopover(_:))
             button.target = self
         }
         self.statusItem = item
     }
 
-    private func updateStatusItemTitle(_ title: String) {
+    private var lastRenderedData: MenuBarRenderData?
+
+    private func updateStatusItem(with data: MenuBarRenderData) {
         guard let button = statusItem?.button else { return }
-        let formatted = title.isEmpty ? "" : " \(title)"
-        if button.title != formatted {
-            button.title = formatted
-        }
+        guard data != lastRenderedData else { return }
+        lastRenderedData = data
+
+        button.title = ""
+        button.imagePosition = .imageOnly
+        button.image = MenuBarStatusRenderer.renderImage(for: data)
     }
 
     private func setupPopover(state: MonitorAppState) {

@@ -64,7 +64,7 @@ struct HelperXPCTests {
 
     private func makeTestHarness(
         transport: InMemorySMCTransport? = nil,
-        clock: VirtualHandoffClock = VirtualHandoffClock(),
+        clock: any HandoffClock = VirtualHandoffClock(),
         thermalSource: CountingThermalSource = CountingThermalSource(initialCelsius: 55.0),
         config: HelperController.Config = HelperController.Config(),
         onWakeInvalidate: (@Sendable () -> Void)? = nil,
@@ -525,5 +525,114 @@ struct HelperXPCTests {
         #expect(state.hasActiveHold == false)
         #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 0)
         #expect(try harness.clientSMC.readUInt(key: "Ftst", bypassInventory: true) == 0)
+    }
+
+    @Test("Slow M4 takeover (>15s) is not aborted by watchdog and refreshes heartbeat on completion")
+    func slowTakeoverSurvivesWatchdogAndRefreshesHeartbeat() throws {
+        // Custom clock that invokes watchdogTick() once elapsed time crosses 16s during acquire()
+        final class WatchdogTriggerClock: HandoffClock, Sendable {
+            private struct State: Sendable {
+                var now: Double = 0.0
+                var firedWatchdog: Bool = false
+            }
+            private let state = Mutex(State())
+            private let onCrossThreshold = Mutex<(@Sendable () -> Void)?>(nil)
+
+            var nowSeconds: Double { state.withLock { $0.now } }
+
+            func setThresholdHandler(_ handler: @escaping @Sendable () -> Void) {
+                onCrossThreshold.withLock { $0 = handler }
+            }
+
+            func sleep(seconds: Double) {
+                guard seconds > 0 else { return }
+                let shouldFire: Bool = state.withLock { s in
+                    s.now += seconds
+                    if !s.firedWatchdog && s.now >= 16.0 {
+                        s.firedWatchdog = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldFire {
+                    onCrossThreshold.withLock { $0 }?()
+                }
+            }
+        }
+
+        let transport = makeM4Transport()
+        // Reject F0Md=1 writes for the first 165 polls (~17s with 0.5s Ftst settle + 0.1s poll)
+        let writeAttempts = Mutex(0)
+        transport.setWriteInterceptor { key, _, _ in
+            if key == "F0Md" {
+                let count = writeAttempts.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if count <= 165 {
+                    return .reject(.smcError(key: key, code: 0x85))
+                }
+            }
+            return .accept
+        }
+
+        let clock = WatchdogTriggerClock()
+        let harness = try makeTestHarness(transport: transport, clock: clock)
+        defer { harness.server.invalidate() }
+
+        let controller = harness.controller
+        clock.setThresholdHandler {
+            controller.watchdogTick()
+        }
+
+        let connID = UUID()
+        let resp = controller.setFanTargets(connectionID: connID, pid: 901, targets: [0: 3100.0])
+        #expect(resp.ok == true)
+        #expect(resp.appliedTargets[0] == 3100.0)
+        #expect(clock.nowSeconds >= 16.0)
+        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 1)
+
+        // Immediate watchdog tick right after slow takeover must NOT expire the freshly-completed session
+        controller.watchdogTick()
+        #expect(controller.getHelperState().hasActiveHold == true)
+        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 1)
+    }
+
+    @Test("thermalFloorTick reads temperature outside HelperController state lock (no re-entrancy deadlock)")
+    func thermalFloorReadDoesNotHoldStateLock() throws {
+        final class ReentrantThermalSource: ThermalFloorTemperatureSource, Sendable {
+            private let onRead = Mutex<(@Sendable () -> Void)?>(nil)
+            func setOnRead(_ handler: @escaping @Sendable () -> Void) {
+                onRead.withLock { $0 = handler }
+            }
+            func readCriticalMaxCelsius() -> Double? {
+                onRead.withLock { $0 }?()
+                return 68.0
+            }
+        }
+
+        let source = ReentrantThermalSource()
+        let transport = makeM4Transport()
+        let smc = SMCClient(transport: transport)
+        let handoff = FanHandoff(client: smc, clock: VirtualHandoffClock())
+        let controller = HelperController(
+            smcClient: smc,
+            handoff: handoff,
+            thermalSource: source
+        )
+
+        let connID = UUID()
+        #expect(controller.setFanTargets(connectionID: connID, pid: 902, targets: [0: 2500.0]).ok == true)
+
+        let observedHoldInsideRead = Mutex(false)
+        source.setOnRead {
+            // If state lock were held during readCriticalMaxCelsius(), this would deadlock immediately.
+            let snap = controller.getHelperState()
+            observedHoldInsideRead.withLock { $0 = snap.hasActiveHold }
+        }
+
+        let action = controller.thermalFloorTick()
+        #expect(action == .nominal(maxCelsius: 68.0))
+        #expect(observedHoldInsideRead.withLock { $0 } == true)
     }
 }

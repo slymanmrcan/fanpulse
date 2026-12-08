@@ -65,12 +65,17 @@ public struct PopoverRootView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button(state.strings.quitReturnAuto) {
+                Button {
                     onQuit()
+                } label: {
+                    Text(state.strings.quitReturnAuto)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.red)
+                .buttonStyle(.plain)
             }
         }
         .padding(14)
@@ -175,29 +180,13 @@ public struct PopoverRootView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 ForEach(ProfileMode.allCases) { mode in
-                    let isSelected = state.preferences.profileMode == mode
-                    Button {
+                    ProfileModeButton(
+                        title: shortTitle(for: mode),
+                        iconName: iconName(for: mode),
+                        isSelected: state.preferences.profileMode == mode
+                    ) {
                         state.selectProfile(mode)
-                    } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: iconName(for: mode))
-                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                            Text(shortTitle(for: mode))
-                                .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
-                        }
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.82))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
                     }
-                    .buttonStyle(.plain)
-                    .background(
-                        isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.045),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(isSelected ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.07), lineWidth: 1)
-                    )
                 }
             }
             Text(state.strings.profileDescription(state.preferences.profileMode))
@@ -454,5 +443,48 @@ public struct PopoverRootView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(.primary.opacity(0.08), lineWidth: 1)
             )
+    }
+}
+
+private struct ProfileModeButton: View {
+    let title: String
+    let iconName: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: iconName)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                Text(title)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+            }
+            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(isHovered ? 0.96 : 0.82))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(
+                isSelected
+                    ? Color.accentColor.opacity(0.20)
+                    : Color.primary.opacity(isHovered ? 0.10 : 0.045),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(
+                        isSelected
+                            ? Color.accentColor.opacity(0.85)
+                            : Color.primary.opacity(isHovered ? 0.18 : 0.07),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
     }
 }
