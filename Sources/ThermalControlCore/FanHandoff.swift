@@ -162,17 +162,23 @@ public final class FanHandoff: Sendable {
         public let ftstSettleSeconds: Double
         /// Shared takeover budget across all fans (default 20.0 s for stopped M4 fans).
         public let sharedBudgetSeconds: Double
-        /// Poll interval during takeover retries (default 100 ms).
+        /// Poll interval during takeover retries and release verification (default 100 ms).
         public let pollIntervalSeconds: Double
+        /// How long `release()` keeps re-reading fan modes before declaring a fan stuck (default 1.0 s).
+        /// M4 firmware flips `F%dMd` from 1 to 0/3 only some time after `Ftst = 0`, so an immediate
+        /// single readback reports a normal release as stuck.
+        public let releaseVerifySeconds: Double
 
         public init(
             ftstSettleSeconds: Double = 0.5,
             sharedBudgetSeconds: Double = 20.0,
-            pollIntervalSeconds: Double = 0.1
+            pollIntervalSeconds: Double = 0.1,
+            releaseVerifySeconds: Double = 1.0
         ) {
             self.ftstSettleSeconds = max(0.0, ftstSettleSeconds)
             self.sharedBudgetSeconds = max(0.0, sharedBudgetSeconds)
             self.pollIntervalSeconds = max(0.001, pollIntervalSeconds)
+            self.releaseVerifySeconds = max(0.0, releaseVerifySeconds)
         }
     }
 
@@ -441,12 +447,15 @@ public final class FanHandoff: Sendable {
         }
 
         // 3. Fresh readback verification (critical for M4 where F0Md=0 fails while Ftst=1
-        //    and transitions to mode 0 or 3 only after Ftst=0)
-        var stuckFans: [Int] = []
-        for fanIndex in allFans {
-            if !isFanReleased(index: fanIndex, caps: caps) {
-                stuckFans.append(fanIndex)
-            }
+        //    and transitions to mode 0 or 3 only after Ftst=0). The transition lags the
+        //    Ftst write, so keep re-reading for `releaseVerifySeconds` before calling a fan stuck.
+        var stuckFans = allFans.filter { !isFanReleased(index: $0, caps: caps) }
+        var remainingVerify = timing.releaseVerifySeconds
+        while !stuckFans.isEmpty && remainingVerify > 0 {
+            let slice = min(timing.pollIntervalSeconds, remainingVerify)
+            clock.sleep(seconds: slice)
+            remainingVerify -= slice
+            stuckFans = stuckFans.filter { !isFanReleased(index: $0, caps: caps) }
         }
 
         if stuckFans.isEmpty {

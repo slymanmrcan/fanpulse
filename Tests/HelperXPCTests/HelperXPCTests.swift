@@ -314,6 +314,33 @@ struct HelperXPCTests {
 
     // MARK: - 7. Root ThermalFloor (0 Reads When Idle + 95 °C Emergency Override)
 
+    @Test("Watchdog retry that completes a pending release clears the stale release error")
+    func watchdogRetryClearsPendingReleaseError() throws {
+        let harness = try makeTestHarness()
+        let connID = UUID()
+        #expect(harness.controller.setFanTargets(connectionID: connID, pid: 903, targets: [0: 2500.0]).ok == true)
+
+        // Firmware keeps the fan in manual mode longer than the release verify window.
+        let stuck = Mutex(true)
+        harness.transport.setWriteInterceptor { key, bytes, entries in
+            if key == "F0Md", bytes.first == 0, stuck.withLock({ $0 }) {
+                return .storeCustom([1])
+            }
+            return .accept
+        }
+
+        let restore = harness.controller.restoreAutomatic(connectionID: connID, pid: 903)
+        #expect(restore.ok == false)
+        #expect(harness.controller.getHelperState().lastError?.contains("pending retry") == true)
+
+        // Firmware hands the fan back; the next watchdog retry succeeds and must clear the error.
+        stuck.withLock { $0 = false }
+        harness.controller.watchdogTick()
+        #expect(harness.handoff.isReleasePending == false)
+        #expect(harness.controller.getHelperState().lastError == nil)
+        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 0)
+    }
+
     @Test("Root ThermalFloor performs 0 SMC reads when idle, forces Max RPM at >=95 °C, and recovers at <90 °C")
     func rootThermalFloorBehavior() throws {
         let thermalSource = CountingThermalSource(initialCelsius: 60.0)

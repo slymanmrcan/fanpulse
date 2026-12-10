@@ -370,6 +370,50 @@ struct ThermalControlCoreTests {
         #expect(!handoff.isReleasePending)
     }
 
+    @Test("FanHandoff M4 release waits for the lagging firmware mode flip instead of reporting a stuck fan")
+    func fanHandoffM4ReleaseWaitsForFirmwareLag() throws {
+        /// Virtual clock that lets the test change SMC state as virtual time passes.
+        final class SteppingClock: HandoffClock, Sendable {
+            let base = VirtualHandoffClock()
+            private let onSleep = Mutex<(@Sendable (Double) -> Void)?>(nil)
+            func setOnSleep(_ handler: @escaping @Sendable (Double) -> Void) {
+                onSleep.withLock { $0 = handler }
+            }
+            var nowSeconds: Double { base.nowSeconds }
+            func sleep(seconds: Double) {
+                base.sleep(seconds: seconds)
+                onSleep.withLock { $0 }?(base.nowSeconds)
+            }
+        }
+
+        let transport = makeM4Transport(fanCount: 1, includeFtst: true)
+        let clock = SteppingClock()
+        let client = SMCClient(transport: transport)
+        let handoff = FanHandoff(client: client, clock: clock)
+        _ = try handoff.acquire(targets: [0: 3000.0])
+
+        // Real M4 behavior: F0Md=0 is rejected while Ftst=1, and after Ftst=0 the firmware
+        // keeps reporting mode 1 for a few hundred ms before handing the fan back (mode 3).
+        transport.setWriteInterceptor { key, bytes, _ in
+            if key == "F0Md", bytes.first == 0 {
+                return .reject(.smcError(key: "F0Md", code: 0x86))
+            }
+            return .accept
+        }
+        let releaseStart = clock.nowSeconds
+        clock.setOnSleep { now in
+            if now - releaseStart >= 0.3 {
+                transport.set(key: "F0Md", type: .ui8, bytes: [3])
+            }
+        }
+
+        let result = handoff.release()
+        #expect(result == .released)
+        #expect(!handoff.isReleasePending)
+        let waited = clock.nowSeconds - releaseStart
+        #expect(waited >= 0.3 && waited < 1.0)
+    }
+
     @Test("FanHandoff rolls back all fans if a partial F%dTg write fails on a multi-fan Mac")
     func fanHandoffPartialTargetWriteRollback() {
         let transport = makeM4Transport(fanCount: 2, minRPM: 1200, maxRPM: 5500, includeFtst: true)

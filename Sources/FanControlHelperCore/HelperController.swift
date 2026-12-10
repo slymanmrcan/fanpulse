@@ -495,10 +495,18 @@ public final class HelperController: Sendable {
                 }
             }
         } else if shouldRetryPending {
-            if case .pendingRetry(let stuck) = hardwareLock.withLock({ _ in handoff.retryPendingReleaseIfNeeded() }) {
+            switch hardwareLock.withLock({ _ in handoff.retryPendingReleaseIfNeeded() }) {
+            case .pendingRetry(let stuck)?:
                 state.withLock { s in
                     s.lastError = "Pending release retry still stuck for fans \(stuck)"
                 }
+            case .released?:
+                // The retry finished the release: the earlier "pending retry" error no longer holds.
+                state.withLock { s in
+                    s.lastError = nil
+                }
+            case nil:
+                break
             }
         }
     }
