@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""bgload — Mac'te arka planda CPU'yu kim yiyor: gör, kaydet, yönet.
+
+Komutlar:
+  bgload                     anlık durum (3 sn ölçüm), uygulama bazında
+  bgload snap -i 5 --json    aynısı, JSON çıktı (başka araçlara veri vermek için)
+  bgload watch               canlı tablo (Ctrl+C ile çık)
+  bgload boot                açılıştan beri toplam CPU harcayanlar
+  bgload record              arka planda çalışır, yük/fan sıçramalarında suçluları kaydeder
+  bgload report --since 6h   kayıtlı sıçramaların özeti: fanı kim açtırıyor?
+  bgload docker              compose projeleri: CPU / RAM / durum
+  bgload docker stop X Y     projeleri durdur (--all: hepsi)
+  bgload docker start X      projeyi tekrar başlat
+  bgload orb status|stop|start
+  bgload quit "Brave Browser"  uygulamayı düzgünce kapat
+
+Bağımlılık yok: yalnızca Python 3.9+ standart kütüphanesi, ps, docker, orb.
+CPU yüzdeleri tek çekirdek = %100 ölçeğinde (top/htop gibi).
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+
+HOME = os.path.expanduser("~")
+FANPULSE_LOG = os.path.join(HOME, "Library/Logs/FanPulse/metrics.jsonl")
+SPIKE_LOG = os.path.join(HOME, "Library/Logs/bgload/spikes.jsonl")
+NCPU = os.cpu_count() or 1
+APP_RE = re.compile(r"/([^/]+)\.app/")
+TTY = sys.stdout.isatty()
+
+
+# ---------------------------------------------------------------- yardımcılar
+
+def c(text, code):
+    return "\033[%sm%s\033[0m" % (code, text) if TTY else str(text)
+
+
+def run(cmd, timeout=30):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def parse_duration(t):
+    """ps `time`/`etime` biçimi: [dd-][hh:]mm:ss[.ss] -> saniye."""
+    days = 0
+    if "-" in t:
+        d, t = t.split("-", 1)
+        days = int(d)
+    secs = 0.0
+    for part in t.split(":"):
+        secs = secs * 60 + float(part)
+    return days * 86400 + secs
+
+
+def app_name(path):
+    m = APP_RE.search(path)  # ilk .app = dıştaki uygulama (yardımcılar ana uygulamaya toplanır)
+    return m.group(1) if m else (os.path.basename(path) or path)
+
+
+def fmt_mb(kb):
+    mb = kb / 1024
+    return "%.1f GB" % (mb / 1024) if mb >= 1024 else "%.0f MB" % mb
+
+
+def bar(pct, width=20):
+    filled = int(round(min(pct, 100.0) / 100.0 * width))
+    color = "31" if pct >= 60 else "33" if pct >= 20 else "32"
+    return c("█" * filled, color) + c("·" * (width - filled), "2")
+
+
+def parse_since(s):
+    m = re.fullmatch(r"(\d+)([mhd])", s)
+    if not m:
+        raise argparse.ArgumentTypeError("örnek: 30m, 6h, 2d")
+    n, unit = int(m.group(1)), m.group(2)
+    return timedelta(minutes=n) if unit == "m" else timedelta(hours=n) if unit == "h" else timedelta(days=n)
+
+
+# ------------------------------------------------------------- veri toplama
+
+def ps_snapshot():
+    out = run(["ps", "-axo", "pid=,ppid=,rss=,time=,etime=,comm="]) or ""
+    procs = {}
+    for line in out.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 6:
+            continue
+        pid, ppid, rss, t, et, comm = parts
+        try:
+            procs[int(pid)] = {
+                "pid": int(pid), "ppid": int(ppid), "rss_kb": int(rss),
+                "cpu_s": parse_duration(t), "age_s": parse_duration(et),
+                "path": comm.strip(),
+            }
+        except ValueError:
+            continue
+    return procs
+
+
+def sample(interval):
+    """İki ps anlık görüntüsü arasındaki CPU süresi farkından gerçek CPU% hesaplar."""
+    a = ps_snapshot()
+    t0 = time.monotonic()
+    time.sleep(interval)
+    b = ps_snapshot()
+    dt = max(time.monotonic() - t0, 0.001)
+    procs = []
+    for pid, p in b.items():
+        prev = a.get(pid)
+        base = prev["cpu_s"] if prev and prev["path"] == p["path"] else 0.0
+        p = dict(p)
+        p["cpu"] = max(0.0, p["cpu_s"] - base) / dt * 100.0
+        p["app"] = app_name(p["path"])
+        procs.append(p)
+    return procs
+
+
+def group_apps(procs, key="cpu"):
+    apps = defaultdict(lambda: {"cpu": 0.0, "cpu_s": 0.0, "rss_kb": 0, "procs": 0, "top_pid": None, "top_val": -1.0})
+    for p in procs:
+        a = apps[p["app"]]
+        a["cpu"] += p.get("cpu", 0.0)
+        a["cpu_s"] += p["cpu_s"]
+        a["rss_kb"] += p["rss_kb"]
+        a["procs"] += 1
+        if p.get(key, 0.0) > a["top_val"]:
+            a["top_val"], a["top_pid"] = p.get(key, 0.0), p["pid"]
+    rows = [dict(name=k, **v) for k, v in apps.items()]
+    rows.sort(key=lambda r: -r[key])
+    return rows
+
+
+def fanpulse_status():
+    """FanPulse telemetri logunun son satırı (yoksa / eskiyse None)."""
+    try:
+        with open(FANPULSE_LOG, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            lines = f.read().decode("utf-8", "ignore").strip().splitlines()
+        row = json.loads(lines[-1])
+    except (OSError, ValueError, IndexError):
+        return None
+    try:
+        ts = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        row["stale"] = (datetime.now(timezone.utc) - ts).total_seconds() > 60
+    except (KeyError, ValueError):
+        row["stale"] = True
+    return row
+
+
+def docker_available():
+    return shutil.which("docker") is not None
+
+
+def docker_containers(all_=False):
+    """[{id,name,project,state,status}] — docker kapalıysa None."""
+    if not docker_available():
+        return None
+    fmt = '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.State}}\t{{.Status}}'
+    cmd = ["docker", "ps", "--format", fmt] + (["-a"] if all_ else [])
+    out = run(cmd, timeout=15)
+    if out is None:
+        return None
+    rows = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 5:
+            cid, name, proj, state, status = parts
+            rows.append({"id": cid, "name": name, "project": proj or name, "state": state, "status": status})
+    return rows
+
+
+def parse_size(s):
+    m = re.match(r"([\d.]+)\s*([KMGT]?i?B)", s.strip())
+    if not m:
+        return 0.0
+    mult = {"B": 1 / 1048576, "KiB": 1 / 1024, "KB": 1 / 1024, "MiB": 1, "MB": 1, "GiB": 1024, "GB": 1024, "TiB": 1048576, "TB": 1048576}
+    return float(m.group(1)) * mult.get(m.group(2), 1)
+
+
+def docker_projects():
+    """Compose projesine göre gruplanmış çalışan container'lar + CPU/RAM."""
+    conts = docker_containers(all_=True)
+    if conts is None:
+        return None
+    stats = {}
+    out = run(["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"], timeout=30) or ""
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            stats[parts[0]] = (float(parts[1].rstrip("%") or 0), parse_size(parts[2].split("/")[0]))
+    projects = defaultdict(lambda: {"cpu": 0.0, "mem_mb": 0.0, "running": 0, "total": 0, "containers": []})
+    for ct in conts:
+        p = projects[ct["project"]]
+        cpu, mem = stats.get(ct["name"], (0.0, 0.0))
+        p["cpu"] += cpu
+        p["mem_mb"] += mem
+        p["total"] += 1
+        p["running"] += ct["state"] == "running"
+        p["containers"].append(dict(ct, cpu=cpu, mem_mb=mem))
+    rows = [dict(name=k, **v) for k, v in projects.items()]
+    rows.sort(key=lambda r: (r["running"] == 0, -r["cpu"], r["name"]))
+    return rows
+
+
+def snapshot(interval, top_n):
+    procs = sample(interval)
+    apps = group_apps(procs)
+    total = sum(p["cpu"] for p in procs)
+    top_procs = sorted(procs, key=lambda p: -p["cpu"])[:top_n]
+    return {
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "interval_s": interval,
+        "cores": NCPU,
+        "total_cpu": round(total, 1),
+        "load_avg": [round(x, 2) for x in os.getloadavg()],
+        "fan": fanpulse_status(),
+        "apps": [
+            {"name": a["name"], "cpu": round(a["cpu"], 1), "rss_mb": round(a["rss_kb"] / 1024), "procs": a["procs"], "top_pid": a["top_pid"]}
+            for a in apps[:top_n]
+        ],
+        "processes": [
+            {"pid": p["pid"], "app": p["app"], "name": os.path.basename(p["path"]), "cpu": round(p["cpu"], 1),
+             "rss_mb": round(p["rss_kb"] / 1024), "age_min": round(p["age_s"] / 60)}
+            for p in top_procs
+        ],
+    }
+
+
+# ------------------------------------------------------------------ çıktı
+
+def render_header(snap):
+    total = snap["total_cpu"]
+    machine = total / NCPU
+    la = snap["load_avg"]
+    line = "CPU %s  toplam %s  (%d çekirdeğin %%%.0f'i)   yük %.2f %.2f %.2f" % (
+        bar(machine, 24), c("%.0f%%" % total, "1"), NCPU, machine, la[0], la[1], la[2])
+    out = [line]
+    fan = snap.get("fan")
+    if fan:
+        rpm = fan.get("fanActualRPM") or fan.get("appliedRPM") or 0
+        s = "Fan  %s rpm   sıcaklık %s°C (yumuşatılmış %s°C)   profil %s" % (
+            c(rpm, "1"), fan.get("primaryC", "?"), fan.get("smoothedC", "?"), c(fan.get("profile", "?"), "36"))
+        if fan.get("stale"):
+            s += c("   [FanPulse verisi eski]", "33")
+        out.append(s)
+    return "\n".join(out)
+
+
+def render_snapshot(snap):
+    lines = [render_header(snap), ""]
+    lines.append(c("%-30s %7s  %-20s %9s %6s" % ("UYGULAMA", "CPU", "", "RAM", "SÜREÇ"), "1"))
+    for a in snap["apps"]:
+        if a["cpu"] < 0.1 and a is not snap["apps"][0]:
+            continue
+        lines.append("%-30s %6.1f%%  %s %9s %6d" % (a["name"][:30], a["cpu"], bar(a["cpu"]), fmt_mb(a["rss_mb"] * 1024), a["procs"]))
+    lines.append("")
+    lines.append(c("%-7s %-26s %-36s %7s %8s" % ("PID", "UYGULAMA", "SÜREÇ", "CPU", "YAŞ"), "1"))
+    for p in snap["processes"]:
+        if p["cpu"] < 0.1:
+            continue
+        age = "%dsa%02ddk" % divmod(p["age_min"], 60) if p["age_min"] >= 60 else "%ddk" % p["age_min"]
+        lines.append("%-7d %-26s %-36s %6.1f%% %8s" % (p["pid"], p["app"][:26], p["name"][:36], p["cpu"], age))
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------- komutlar
+
+def cmd_snap(args):
+    snap = snapshot(args.interval, args.top)
+    if args.json:
+        if args.docker:
+            snap["docker"] = docker_projects()
+        print(json.dumps(snap, ensure_ascii=False, indent=2))
+        return
+    print(render_snapshot(snap))
+    if args.docker:
+        print()
+        print_docker(docker_projects())
+
+
+def cmd_watch(args):
+    try:
+        while True:
+            snap = snapshot(args.interval, args.top)
+            sys.stdout.write("\033[H\033[2J" if TTY else "\n")
+            print(c("bgload watch — %ss aralık — Ctrl+C çıkış   %s" % (args.interval, time.strftime("%H:%M:%S")), "2"))
+            print(render_snapshot(snap))
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        print()
+
+
+def cmd_boot(args):
+    procs = list(ps_snapshot().values())
+    for p in procs:
+        p["app"] = app_name(p["path"])
+    apps = group_apps(procs, key="cpu_s")
+    total = sum(a["cpu_s"] for a in apps) or 1
+    up = max((p["age_s"] for p in procs), default=1)
+    if args.json:
+        print(json.dumps({"uptime_s": up, "apps": [
+            {"name": a["name"], "cpu_min": round(a["cpu_s"] / 60, 1), "share": round(a["cpu_s"] / total * 100, 1),
+             "avg_cpu": round(a["cpu_s"] / up * 100, 1), "procs": a["procs"]} for a in apps[:args.top]]}, ensure_ascii=False, indent=2))
+        return
+    print("Açılıştan beri %.1f saat, toplam %.0f dk CPU harcandı.\n" % (up / 3600, total / 60))
+    print(c("%-30s %9s %6s %10s %6s" % ("UYGULAMA", "CPU dk", "PAY", "ORT. CPU", "SÜREÇ"), "1"))
+    for a in apps[:args.top]:
+        avg = a["cpu_s"] / up * 100
+        print("%-30s %9.1f %5.1f%% %9.1f%% %6d" % (a["name"][:30], a["cpu_s"] / 60, a["cpu_s"] / total * 100, avg, a["procs"]))
+    print(c("\nORT. CPU = açılıştan beri sürekli harcadığı ortalama (tek çekirdek = %100).", "2"))
+    busy = sorted(procs, key=lambda p: -(p["cpu_s"] / max(p["age_s"], 1)))
+    hot = [p for p in busy if p["age_s"] > 300 and p["cpu_s"] / p["age_s"] > 0.25][:8]
+    if hot:
+        print(c("\nÖmrü boyunca %25+ CPU yiyen süreçler (sürekli çalışan sekme/iş şüphelisi):", "33"))
+        for p in hot:
+            print("  %-7d %-24s %-34s ort %%%.0f, %d dk'dır açık" % (
+                p["pid"], p["app"][:24], os.path.basename(p["path"])[:34], p["cpu_s"] / p["age_s"] * 100, p["age_s"] / 60))
+
+
+def cmd_record(args):
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    print("Kayıt: %s  (eşik: toplam CPU ≥ %%%d veya fan +%d rpm)  Ctrl+C ile dur." % (args.out, args.cpu, args.rpm_jump))
+    last_rpm = None
+    try:
+        while True:
+            snap = snapshot(args.interval, 8)
+            fan = snap.get("fan") or {}
+            rpm = None if fan.get("stale") else (fan.get("appliedRPM") or fan.get("fanActualRPM"))
+            reasons = []
+            if snap["total_cpu"] >= args.cpu:
+                reasons.append("cpu")
+            if rpm is not None and last_rpm is not None and rpm - last_rpm >= args.rpm_jump:
+                reasons.append("fan")
+            last_rpm = rpm if rpm is not None else last_rpm
+            if reasons:
+                snap["reasons"] = reasons
+                with open(args.out, "a") as f:
+                    f.write(json.dumps(snap, ensure_ascii=False) + "\n")
+                culprits = ", ".join("%s %%%.0f" % (a["name"], a["cpu"]) for a in snap["apps"][:3])
+                print("%s  %-8s toplam %%%-4.0f fan %-5s  %s" % (
+                    time.strftime("%H:%M:%S"), "+".join(reasons), snap["total_cpu"], rpm or "-", culprits))
+                sys.stdout.flush()
+    except KeyboardInterrupt:
+        print()
+
+
+def cmd_report(args):
+    if not os.path.exists(args.file):
+        sys.exit("Kayıt yok: %s — önce `bgload record` çalıştır." % args.file)
+    cutoff = datetime.now(timezone.utc) - args.since
+    spikes = []
+    with open(args.file) as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+                ts = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            except (ValueError, KeyError):
+                continue
+            if ts >= cutoff:
+                row["_ts"] = ts
+                spikes.append(row)
+    if not spikes:
+        print("Bu aralıkta kayıtlı sıçrama yok.")
+        return
+    top1, top3, cpu_sum, seen = Counter(), Counter(), defaultdict(float), Counter()
+    for s in spikes:
+        apps = [a for a in s["apps"] if a["cpu"] >= 1]
+        if apps:
+            top1[apps[0]["name"]] += 1
+        for a in apps[:3]:
+            top3[a["name"]] += 1
+        for a in apps:
+            cpu_sum[a["name"]] += a["cpu"]
+            seen[a["name"]] += 1
+    fan_spikes = sum(1 for s in spikes if "fan" in s.get("reasons", []))
+    print("%d sıçrama (%d tanesi fan artışı), %s → %s\n" % (
+        len(spikes), fan_spikes, spikes[0]["_ts"].astimezone().strftime("%d.%m %H:%M"), spikes[-1]["_ts"].astimezone().strftime("%d.%m %H:%M")))
+    print(c("%-30s %8s %8s %10s" % ("UYGULAMA", "1. SIRA", "İLK 3", "ORT. CPU"), "1"))
+    for name, _ in top3.most_common(args.top):
+        print("%-30s %8d %8d %9.0f%%" % (name[:30], top1[name], top3[name], cpu_sum[name] / seen[name]))
+    print(c("\n1. SIRA = sıçramada en çok CPU yiyen oydu; İLK 3 = ilk üçteydi.", "2"))
+    print(c("\nSon sıçramalar:", "1"))
+    for s in spikes[-args.last:]:
+        fan = s.get("fan") or {}
+        culprits = ", ".join("%s %%%.0f" % (a["name"], a["cpu"]) for a in s["apps"][:3])
+        print("  %s  %-8s toplam %%%-4.0f fan %-5s  %s" % (
+            s["_ts"].astimezone().strftime("%d.%m %H:%M:%S"), "+".join(s.get("reasons", [])), s["total_cpu"],
+            fan.get("appliedRPM") or fan.get("fanActualRPM") or "-", culprits))
+
+
+def print_docker(projects):
+    if projects is None:
+        print(c("Docker erişilemiyor (OrbStack kapalı olabilir: `bgload orb start`).", "33"))
+        return
+    if not projects:
+        print("Hiç container yok.")
+        return
+    running = [p for p in projects if p["running"]]
+    print(c("%-30s %8s %10s %10s" % ("DOCKER PROJESİ", "CPU", "RAM", "ÇALIŞAN"), "1"))
+    for p in projects:
+        state = "%d/%d" % (p["running"], p["total"])
+        line = "%-30s %7.1f%% %10s %10s" % (p["name"][:30], p["cpu"], fmt_mb(p["mem_mb"] * 1024), state)
+        print(line if p["running"] else c(line, "2"))
+    print(c("\n%d proje çalışıyor, toplam %%%.1f CPU, %s RAM." % (
+        len(running), sum(p["cpu"] for p in running), fmt_mb(sum(p["mem_mb"] for p in running) * 1024)), "2"))
+
+
+def confirm(prompt, yes):
+    if yes:
+        return True
+    try:
+        return input(prompt + " [e/H] ").strip().lower() in ("e", "evet", "y", "yes")
+    except EOFError:
+        return False
+
+
+def project_ids(project, all_states):
+    conts = docker_containers(all_=True) or []
+    return [ct["id"] for ct in conts if ct["project"] == project and (all_states or ct["state"] == "running")]
+
+
+def cmd_docker(args):
+    if args.action == "list":
+        if args.json:
+            print(json.dumps(docker_projects(), ensure_ascii=False, indent=2))
+        else:
+            print_docker(docker_projects())
+        return
+    conts = docker_containers(all_=True)
+    if conts is None:
+        sys.exit("Docker erişilemiyor (OrbStack kapalı olabilir: `bgload orb start`).")
+    known = sorted({ct["project"] for ct in conts})
+    if args.action == "stop":
+        names = sorted({ct["project"] for ct in conts if ct["state"] == "running"}) if args.all else args.projects
+    else:
+        names = args.projects
+    if not names:
+        sys.exit("Proje adı ver ya da --all kullan. Projeler: " + ", ".join(known))
+    unknown = [n for n in names if n not in known]
+    if unknown:
+        sys.exit("Bilinmeyen proje: %s\nProjeler: %s" % (", ".join(unknown), ", ".join(known)))
+    if args.action == "stop" and not confirm("Durdurulacak: %s" % ", ".join(names), args.yes):
+        return
+    for name in names:
+        if args.action == "stop":
+            ids = project_ids(name, all_states=False)
+            verb = "stop"
+        else:
+            ids = [ct["id"] for ct in conts if ct["project"] == name and ct["state"] != "running"]
+            verb = "start"
+        if not ids:
+            print("%-30s zaten %s" % (name, "durmuş" if verb == "stop" else "çalışıyor"))
+            continue
+        ok = run(["docker", verb] + ids, timeout=120) is not None
+        print("%-30s %s (%d container)" % (name, ("durduruldu" if verb == "stop" else "başlatıldı") if ok else c("HATA", "31"), len(ids)))
+
+
+def cmd_orb(args):
+    if not shutil.which("orb"):
+        sys.exit("`orb` komutu bulunamadı.")
+    if args.action == "status":
+        print((run(["orb", "status"], timeout=15) or "bilinmiyor").strip())
+        return
+    if args.action == "stop" and not confirm("OrbStack tamamen kapatılsın mı? (tüm container'lar ve VM durur)", args.yes):
+        return
+    r = subprocess.run(["orb", args.action])
+    sys.exit(r.returncode)
+
+
+def cmd_quit(args):
+    if not confirm("'%s' kapatılsın mı?" % args.app, args.yes):
+        return
+    script = 'tell application "%s" to quit' % args.app.replace('"', '\\"')
+    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    print("kapatıldı" if r.returncode == 0 else "hata: " + r.stderr.strip())
+
+
+# -------------------------------------------------------------------- main
+
+def main():
+    ap = argparse.ArgumentParser(prog="bgload", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+
+    def add_common(p, interval=3.0, top=15):
+        p.add_argument("-i", "--interval", type=float, default=interval, help="ölçüm süresi (sn)")
+        p.add_argument("-n", "--top", type=int, default=top, help="kaç satır")
+
+    p = sub.add_parser("snap", help="anlık durum")
+    add_common(p)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--docker", action="store_true", help="docker projelerini de göster")
+    p.set_defaults(fn=cmd_snap)
+
+    p = sub.add_parser("watch", help="canlı tablo")
+    add_common(p, interval=2.0, top=20)
+    p.set_defaults(fn=cmd_watch)
+
+    p = sub.add_parser("boot", help="açılıştan beri toplam")
+    p.add_argument("-n", "--top", type=int, default=20)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_boot)
+
+    p = sub.add_parser("record", help="sıçramaları kaydet")
+    p.add_argument("-i", "--interval", type=float, default=5.0)
+    p.add_argument("--cpu", type=int, default=150, help="toplam CPU eşiği (tek çekirdek=100)")
+    p.add_argument("--rpm-jump", type=int, default=500, help="fan bu kadar artınca kaydet")
+    p.add_argument("--out", default=SPIKE_LOG)
+    p.set_defaults(fn=cmd_record)
+
+    p = sub.add_parser("report", help="kayıt özeti")
+    p.add_argument("--since", type=parse_since, default=timedelta(hours=24), help="30m, 6h, 2d")
+    p.add_argument("-n", "--top", type=int, default=12)
+    p.add_argument("--last", type=int, default=10)
+    p.add_argument("--file", default=SPIKE_LOG)
+    p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("docker", help="compose projeleri")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "stop", "start"])
+    p.add_argument("projects", nargs="*")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("-y", "--yes", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_docker)
+
+    p = sub.add_parser("orb", help="OrbStack aç/kapat")
+    p.add_argument("action", choices=["status", "stop", "start"])
+    p.add_argument("-y", "--yes", action="store_true")
+    p.set_defaults(fn=cmd_orb)
+
+    p = sub.add_parser("quit", help="uygulamayı düzgünce kapat")
+    p.add_argument("app")
+    p.add_argument("-y", "--yes", action="store_true")
+    p.set_defaults(fn=cmd_quit)
+
+    argv = sys.argv[1:]
+    if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help")):
+        argv = ["snap"] + argv  # `bgload -i 5 --json` → snap
+    args = ap.parse_args(argv)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
