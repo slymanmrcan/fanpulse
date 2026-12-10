@@ -29,10 +29,24 @@ public final class HardwareSensorReader: Sendable {
         filter.reset()
     }
 
+    /// Default `#KEY` enumeration budget. A full scan normally takes ~10 ms on M4, but right after
+    /// boot / login the SMC can be much slower; a too-small budget truncates the scan before the
+    /// alphabetically-late `T*` keys and leaves the app with zero temperature sensors.
+    public static let defaultDiscoveryBudget: Duration = .milliseconds(500)
+
+    /// `true` once a complete `#KEY` scan has been cached.
+    public var hasCompleteDiscovery: Bool {
+        cachedTempKeys.withLock { $0 != nil }
+    }
+
     /// Discovers all candidate temperature SMC keys (`T*`, excluding bogus/calibration keys)
-    /// using `#KEY` enumeration within a 100 ms budget.
+    /// using time-budgeted `#KEY` enumeration.
+    ///
+    /// Only a **complete** scan is cached. A scan cut short by the budget returns the temperature
+    /// keys found so far and is retried on the next call, so a slow boot can never pin the reader
+    /// to a partial (often empty) key list for the lifetime of the process.
     @discardableResult
-    public func discoverTemperatureKeys(budget: Duration = .milliseconds(100)) throws(SMCError) -> [SMCKey] {
+    public func discoverTemperatureKeys(budget: Duration = HardwareSensorReader.defaultDiscoveryBudget) throws(SMCError) -> [SMCKey] {
         if let cached = cachedTempKeys.withLock({ $0 }) {
             return cached
         }
@@ -44,7 +58,9 @@ public final class HardwareSensorReader: Sendable {
             return !SensorCatalog.isExcluded(key: name)
         }.sorted()
 
-        cachedTempKeys.withLock { $0 = tempKeys }
+        if smc.inventory.snapshot()?.isComplete == true {
+            cachedTempKeys.withLock { $0 = tempKeys }
+        }
         return tempKeys
     }
 

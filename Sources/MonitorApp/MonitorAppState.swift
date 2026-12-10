@@ -181,7 +181,8 @@ public final class MonitorAppState {
                             appliedTargetsRPM: snap.appliedTargetsRPM,
                             helperState: helperState,
                             helperError: snap.helperError,
-                            effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds
+                            effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds,
+                            sensorWarning: snap.sensorWarning
                         )
                     }
                 }
@@ -300,7 +301,8 @@ public final class MonitorAppState {
                     appliedTargetsRPM: snap.appliedTargetsRPM,
                     helperState: helperState,
                     helperError: helperError,
-                    effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds
+                    effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds,
+                    sensorWarning: snap.sensorWarning
                 )
             }
             if helperError == nil {
@@ -360,7 +362,8 @@ public final class MonitorAppState {
                     appliedTargetsRPM: snap.appliedTargetsRPM,
                     helperState: helperState,
                     helperError: helperError,
-                    effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds
+                    effectivePollIntervalSeconds: snap.effectivePollIntervalSeconds,
+                    sensorWarning: snap.sensorWarning
                 )
             }
         } catch {

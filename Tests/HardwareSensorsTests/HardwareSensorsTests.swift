@@ -94,4 +94,26 @@ struct HardwareSensorsTests {
         #expect(fanSystem.hasFtst == true)
         #expect(fanSystem.ftstValue == 0)
     }
+
+    @Test("Budget-truncated #KEY scan is not cached: temperature keys are found on the next read")
+    func partialDiscoveryIsRetried() throws {
+        let mockSMC = InMemorySMCTransport()
+        // 64 non-temperature keys precede the T* keys in #KEY index order, as on real hardware.
+        for i in 0..<64 {
+            mockSMC.set(key: String(format: "A%03d", i), type: .ui8, bytes: [0])
+        }
+        mockSMC.setDouble(key: "Tp09", type: .flt, value: 55.0)
+
+        let reader = HardwareSensorReader(smc: SMCClient(transport: mockSMC), hid: MockHIDSource(isAvailable: false, entries: []))
+
+        // A zero budget stops the scan at index 32, before any T* key (slow-boot simulation).
+        let partial = try reader.discoverTemperatureKeys(budget: .zero)
+        #expect(partial.isEmpty)
+        #expect(reader.hasCompleteDiscovery == false)
+
+        // The truncated result must not stick: the next read rescans and finds the sensor.
+        let readings = try reader.readTemperatures(lightweight: true)
+        #expect(readings.map(\.id) == ["Tp09"])
+        #expect(reader.hasCompleteDiscovery == true)
+    }
 }

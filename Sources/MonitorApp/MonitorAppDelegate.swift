@@ -15,6 +15,7 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
     private var smcConnection: SMCConnection?
     private var instanceLockFD: Int32 = -1
     private let hotkeyManager = GlobalHotkeyManager()
+    private var wakeObserver: NSObjectProtocol?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         if !acquireSingleInstanceLock() {
@@ -44,6 +45,15 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
             commandClient: commandClient,
             telemetryLogger: TelemetryLogger()
         )
+
+        // Rescan SMC temperature keys after sleep so a stale/partial discovery cannot stick.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { await poller.handleSystemWake() }
+        }
 
         let state = MonitorAppState(poller: poller)
         state.setMenuBarSnapshotHandler { [weak self] renderData in

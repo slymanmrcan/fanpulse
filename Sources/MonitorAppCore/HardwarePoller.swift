@@ -17,6 +17,8 @@ public struct MonitorSnapshot: Sendable, Equatable {
     public let helperState: HelperStateSnapshot?
     public let helperError: String?
     public let effectivePollIntervalSeconds: Double?
+    /// Non-nil when the poller could not read any temperature sensor this tick.
+    public let sensorWarning: String?
 
     public init(
         timestamp: TimeInterval,
@@ -29,7 +31,8 @@ public struct MonitorSnapshot: Sendable, Equatable {
         appliedTargetsRPM: [Int: Double],
         helperState: HelperStateSnapshot?,
         helperError: String?,
-        effectivePollIntervalSeconds: Double?
+        effectivePollIntervalSeconds: Double?,
+        sensorWarning: String? = nil
     ) {
         self.timestamp = timestamp
         self.temperatures = temperatures
@@ -42,6 +45,7 @@ public struct MonitorSnapshot: Sendable, Equatable {
         self.helperState = helperState
         self.helperError = helperError
         self.effectivePollIntervalSeconds = effectivePollIntervalSeconds
+        self.sensorWarning = sensorWarning
     }
 
     public var primaryDieCelsius: Double? {
@@ -105,8 +109,18 @@ public actor HardwarePoller {
     private var lastTickTime: TimeInterval?
     private var lastHelperState: HelperStateSnapshot?
     private var lastHelperError: String?
+    private var consecutiveEmptyTemperatureTicks: Int = 0
+    private var lastRediscoveryTime: TimeInterval?
 
     public let heartbeatIntervalSeconds: Double
+
+    /// Warning code attached to snapshots / telemetry while no temperature sensor can be read.
+    public static let noTemperatureSensorsWarning = "noTemperatureSensors"
+    /// Empty temperature reads tolerated before the cached SMC key discovery is thrown away.
+    public static let emptyTicksBeforeRediscovery = 3
+    /// Minimum spacing between forced rediscoveries (avoids re-scanning `#KEY` every tick on
+    /// hardware that genuinely exposes no temperature sensors).
+    public static let rediscoveryBackoffSeconds: Double = 30.0
 
     public init(
         sensorReader: HardwareSensorReader,
@@ -136,6 +150,37 @@ public actor HardwarePoller {
 
     public func setPopoverVisible(_ visible: Bool) {
         self.isPopoverVisible = visible
+    }
+
+    /// Called on `NSWorkspace.didWakeNotification`: SMC key layout / sensor state may have changed
+    /// across sleep, so drop cached discovery and filter history and rescan on the next tick.
+    public func handleSystemWake() {
+        sensorReader.invalidateDiscovery()
+        consecutiveEmptyTemperatureTicks = 0
+        lastRediscoveryTime = nil
+        lastTickTime = nil
+    }
+
+    /// Reads temperatures, and self-heals when reads keep coming back empty (e.g. a key discovery
+    /// that was cached while the SMC was still unhealthy at boot).
+    private func readTemperaturesWithRecovery(lightweight: Bool, now: TimeInterval) -> [TemperatureReading] {
+        var temperatures = (try? sensorReader.readTemperatures(lightweight: lightweight)) ?? []
+        guard temperatures.isEmpty else {
+            consecutiveEmptyTemperatureTicks = 0
+            return temperatures
+        }
+
+        consecutiveEmptyTemperatureTicks += 1
+        let backoffElapsed = lastRediscoveryTime.map { now - $0 >= Self.rediscoveryBackoffSeconds } ?? true
+        if consecutiveEmptyTemperatureTicks >= Self.emptyTicksBeforeRediscovery && backoffElapsed {
+            lastRediscoveryTime = now
+            sensorReader.invalidateDiscovery()
+            temperatures = (try? sensorReader.readTemperatures(lightweight: lightweight)) ?? []
+            if !temperatures.isEmpty {
+                consecutiveEmptyTemperatureTicks = 0
+            }
+        }
+        return temperatures
     }
 
     public func updatePreferences(_ newPreferences: MonitorPreferences) async {
@@ -209,7 +254,7 @@ public actor HardwarePoller {
             isAutomaticOnly: preferences.profileMode.isAutomaticOnly,
             isPopoverVisible: isPopoverVisible
         )
-        let temperatures = (try? sensorReader.readTemperatures(lightweight: useLightweightRead)) ?? []
+        let temperatures = readTemperaturesWithRecovery(lightweight: useLightweightRead, now: now)
         let fanSystem = (try? sensorReader.readFanSystem()) ?? FanSystemSnapshot(fans: [], hasFtst: false, ftstValue: nil)
         let load = loadSampler.sample()
 
@@ -363,7 +408,8 @@ public actor HardwarePoller {
             appliedTargetsRPM: appliedTargets,
             helperState: lastHelperState,
             helperError: lastHelperError,
-            effectivePollIntervalSeconds: effectiveInterval
+            effectivePollIntervalSeconds: effectiveInterval,
+            sensorWarning: temperatures.isEmpty ? Self.noTemperatureSensorsWarning : nil
         )
         telemetryLogger?.record(snapshot: snapshot)
         return snapshot

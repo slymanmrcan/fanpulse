@@ -19,6 +19,7 @@ public struct TelemetryLogEntry: Sendable, Encodable, Equatable {
     public let appliedRPM: Double?
     public let fanMode: Int?
     public let helperErr: String?
+    public let sensorWarn: String?
 
     public init(
         ts: String,
@@ -36,7 +37,8 @@ public struct TelemetryLogEntry: Sendable, Encodable, Equatable {
         fanTargetRPM: Double?,
         appliedRPM: Double?,
         fanMode: Int?,
-        helperErr: String?
+        helperErr: String?,
+        sensorWarn: String? = nil
     ) {
         self.ts = ts
         self.profile = profile
@@ -54,6 +56,7 @@ public struct TelemetryLogEntry: Sendable, Encodable, Equatable {
         self.appliedRPM = appliedRPM
         self.fanMode = fanMode
         self.helperErr = helperErr
+        self.sensorWarn = sensorWarn
     }
 }
 
@@ -110,7 +113,8 @@ public final class TelemetryLogger: Sendable {
             fanTargetRPM: round0(fan?.targetRPM),
             appliedRPM: round0(snapshot.appliedTargetsRPM[fan?.index ?? 0]),
             fanMode: fan?.mode,
-            helperErr: snapshot.helperError
+            helperErr: snapshot.helperError,
+            sensorWarn: snapshot.sensorWarning
         )
         record(entry: entry)
     }

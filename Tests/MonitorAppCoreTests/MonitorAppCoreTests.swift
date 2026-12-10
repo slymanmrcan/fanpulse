@@ -516,4 +516,75 @@ struct MonitorAppCoreTests {
         let roundTripped = try JSONDecoder().decode(MonitorPreferences.self, from: encoded)
         #expect(roundTripped.globalHotkeyEnabled == false)
     }
+
+    @Test("HardwarePoller recovers from a cached empty sensor discovery and flags the gap in telemetry")
+    func testPollerRecoversFromEmptyDiscovery() async throws {
+        // Discovery runs once while the SMC exposes no T* keys and caches an empty (complete) list.
+        let transport = InMemorySMCTransport()
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+        #expect(try reader.discoverTemperatureKeys().isEmpty)
+        #expect(reader.hasCompleteDiscovery == true)
+
+        // Sensors become available afterwards (e.g. SMC finished initialising after boot).
+        transport.set(key: "FNum", type: .ui8, bytes: [1])
+        transport.setDouble(key: "F0Ac", type: .flt, value: 1000.0)
+        transport.setDouble(key: "F0Mn", type: .flt, value: 1000.0)
+        transport.setDouble(key: "F0Mx", type: .flt, value: 4900.0)
+        transport.setDouble(key: "F0Tg", type: .flt, value: 1000.0)
+        transport.set(key: "F0Md", type: .ui8, bytes: [0])
+        transport.setDouble(key: "Tp01", type: .flt, value: 72.0)
+
+        let poller = HardwarePoller(
+            sensorReader: reader,
+            loadSampler: SystemLoadSampler(
+                cpuProvider: FixedCPUTickProvider(samples: [CPUTickSample(user: 100, system: 50, idle: 850, nice: 0)]),
+                gpuProvider: FixedGPUProvider(percent: 10.0)
+            ),
+            powerSourceProvider: FixedPowerSourceProvider(source: .ac),
+            commandClient: SpyFanCommandClient(),
+            preferences: MonitorPreferences(profileMode: .aggressiveBuild)
+        )
+
+        let tick1 = await poller.pollOnce(now: 100.0)
+        let tick2 = await poller.pollOnce(now: 102.0)
+        #expect(tick1.primaryDieCelsius == nil)
+        #expect(tick1.sensorWarning == HardwarePoller.noTemperatureSensorsWarning)
+        #expect(tick2.sensorWarning == HardwarePoller.noTemperatureSensorsWarning)
+
+        // Third consecutive empty read forces a rediscovery within the same tick.
+        let tick3 = await poller.pollOnce(now: 104.0)
+        #expect(tick3.primaryDieCelsius == 72.0)
+        #expect(tick3.sensorWarning == nil)
+    }
+
+    @Test("HardwarePoller.handleSystemWake drops cached sensor discovery")
+    func testWakeInvalidatesDiscovery() async throws {
+        let transport = makeMockM4Transport(cpuTemp: 60.0)
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+        let poller = HardwarePoller(
+            sensorReader: reader,
+            powerSourceProvider: FixedPowerSourceProvider(source: .ac),
+            preferences: MonitorPreferences(profileMode: .silent)
+        )
+        _ = await poller.pollOnce(now: 10.0)
+        #expect(reader.hasCompleteDiscovery == true)
+        await poller.handleSystemWake()
+        #expect(reader.hasCompleteDiscovery == false)
+    }
+
+    @Test("TelemetryLogEntry encodes sensorWarn only when set")
+    func testTelemetrySensorWarnField() throws {
+        func entry(_ warn: String?) -> TelemetryLogEntry {
+            TelemetryLogEntry(
+                ts: "t", profile: "balanced", primaryC: nil, smoothedC: nil, rateCps: nil,
+                cpuPct: nil, gpuPct: nil, curveFrac: nil, loadFloor: nil, rateBoost: nil,
+                combinedFrac: nil, fanActualRPM: nil, fanTargetRPM: nil, appliedRPM: nil,
+                fanMode: nil, helperErr: nil, sensorWarn: warn
+            )
+        }
+        let withWarn = String(decoding: try JSONEncoder().encode(entry("noTemperatureSensors")), as: UTF8.self)
+        let without = String(decoding: try JSONEncoder().encode(entry(nil)), as: UTF8.self)
+        #expect(withWarn.contains("\"sensorWarn\":\"noTemperatureSensors\""))
+        #expect(!without.contains("sensorWarn"))
+    }
 }
