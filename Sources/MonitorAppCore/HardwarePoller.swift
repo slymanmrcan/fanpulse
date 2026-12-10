@@ -104,6 +104,11 @@ public actor HardwarePoller {
 
     private var isPopoverVisible: Bool = false
     private var hasActiveHold: Bool = false
+    /// XPC circuit breaker: while `now < xpcBackoffUntil`, control ticks issue no XPC calls.
+    private(set) var xpcBackoffUntil: TimeInterval?
+    private(set) var xpcConsecutiveFailures: Int = 0
+    private var helperProbeTask: Task<Void, Never>?
+    private var helperProbeGeneration: Int = 0
     private var lastSentTargets: [Int: Double] = [:]
     private var lastHeartbeatTime: TimeInterval?
     private var lastTickTime: TimeInterval?
@@ -146,6 +151,7 @@ public actor HardwarePoller {
 
     public func setCommandClient(_ client: (any FanCommandClient)?) {
         self.commandClient = client
+        resetXPCCircuitBreaker()
     }
 
     public func setPopoverVisible(_ visible: Bool) {
@@ -428,10 +434,12 @@ public actor HardwarePoller {
         }
         do {
             let state = try await client.getHelperState()
+            recordXPCReachable()
             lastHelperState = state
             lastHelperError = state.lastError
             return state
         } catch {
+            recordXPCFailure(error, now: lastTickTime ?? Date().timeIntervalSinceReferenceDate)
             lastHelperError = error.description
             return nil
         }
@@ -439,8 +447,9 @@ public actor HardwarePoller {
 
     /// Restores macOS automatic fan control and invalidates the XPC connection.
     /// Called from `applicationShouldTerminate` with a 3-second deadline.
+    /// Bypasses the XPC circuit breaker: a best-effort release is always attempted on exit.
     public func gracefulShutdown() async {
-        await releaseToAutomaticIfNeeded()
+        await releaseToAutomaticIfNeeded(bypassCircuitBreaker: true)
         commandClient?.invalidate()
     }
 
@@ -451,8 +460,10 @@ public actor HardwarePoller {
             lastHelperError = "Privileged helper bağlı değil (salt-okunur mod)"
             return
         }
+        guard xpcCallsAllowed(now: now) else { return }
         do {
             let response = try await client.setFanTargets(targets)
+            recordXPCReachable()
             lastHelperState = response.state
             if response.ok {
                 hasActiveHold = true
@@ -463,6 +474,7 @@ public actor HardwarePoller {
                 lastHelperError = response.errorMessage ?? response.errorCode?.rawValue
             }
         } catch {
+            recordXPCFailure(error, now: now)
             lastHelperError = error.description
         }
     }
@@ -472,8 +484,10 @@ public actor HardwarePoller {
         if let last = lastHeartbeatTime, (now - last) < heartbeatIntervalSeconds {
             return
         }
+        guard xpcCallsAllowed(now: now) else { return }
         do {
             let response = try await client.heartbeat()
+            recordXPCReachable()
             lastHelperState = response.state
             if response.ok {
                 lastHeartbeatTime = now
@@ -483,27 +497,148 @@ public actor HardwarePoller {
                 lastHelperError = response.errorMessage ?? response.errorCode?.rawValue
             }
         } catch {
+            recordXPCFailure(error, now: now)
             lastHelperError = error.description
         }
     }
 
-    private func releaseToAutomaticIfNeeded() async {
+    private func releaseToAutomaticIfNeeded(bypassCircuitBreaker: Bool = false) async {
         guard let client = commandClient else {
+            hasActiveHold = false
+            lastSentTargets.removeAll()
+            return
+        }
+        let now = lastTickTime ?? Date().timeIntervalSinceReferenceDate
+        if !bypassCircuitBreaker && !xpcCallsAllowed(now: now) {
+            // Helper unreachable: its 15s heartbeat watchdog / connection invalidation releases
+            // fans to macOS automatic control on its own. Mirror the XPC-failure bookkeeping below.
             hasActiveHold = false
             lastSentTargets.removeAll()
             return
         }
         do {
             let response = try await client.restoreAutomatic()
+            recordXPCReachable()
             lastHelperState = response.state
             hasActiveHold = response.state.hasActiveHold
             lastSentTargets.removeAll()
             lastHeartbeatTime = nil
             lastHelperError = response.ok ? nil : (response.errorMessage ?? response.errorCode?.rawValue)
         } catch {
+            recordXPCFailure(error, now: now)
             hasActiveHold = false
             lastSentTargets.removeAll()
             lastHelperError = error.description
         }
+    }
+
+    // MARK: - XPC Circuit Breaker
+    //
+    // When the root helper is unreachable (launchd `spawn failed`, stale CDHash, crash), every XPC
+    // request blocks until `HelperXPCClient`'s per-request timeout (5s, 25s for target writes).
+    // Awaiting those inside `pollOnce` stretched 2s ticks to ~29s and left the UI stale. After a
+    // connection-class failure the breaker opens: control ticks skip XPC entirely for a backoff
+    // window (10s → 20s → 40s → 60s cap) while sensors keep polling and `lastHelperError` stays set.
+    // Once the window elapses a single `getHelperState` probe runs in the background (never
+    // awaited by the tick); the breaker closes on the first successful XPC call, on a successful
+    // probe, or on a successful `refreshHelperState()`.
+    //
+    // Safety: the breaker only ever suppresses app → helper traffic. A helper that stops receiving
+    // heartbeats releases fans to macOS automatic control after its 15s watchdog, and
+    // `RootThermalFloor` runs inside the helper independently of this app.
+
+    /// First backoff window after the helper becomes unreachable.
+    public static let xpcInitialBackoffSeconds: Double = 10.0
+    /// Upper bound for the exponentially growing backoff window.
+    public static let xpcMaxBackoffSeconds: Double = 60.0
+
+    /// Whether XPC writes are currently suspended by the circuit breaker.
+    public func isHelperXPCSuspended(now: TimeInterval = Date().timeIntervalSinceReferenceDate) -> Bool {
+        guard let until = xpcBackoffUntil else { return false }
+        return now < until
+    }
+
+    /// Waits for an in-flight background helper probe (tests / diagnostics).
+    func waitForHelperProbe() async {
+        await helperProbeTask?.value
+    }
+
+    static func isConnectionFailure(_ error: HelperXPCError) -> Bool {
+        if case .connectionUnavailable = error { return true }
+        return false
+    }
+
+    static func backoffSeconds(forConsecutiveFailures failures: Int) -> Double {
+        let exponent = max(0, min(failures - 1, 16))
+        return min(xpcMaxBackoffSeconds, xpcInitialBackoffSeconds * pow(2.0, Double(exponent)))
+    }
+
+    /// Returns `true` when a control tick may issue XPC calls. While the breaker is open it returns
+    /// `false`; once the backoff window has elapsed it starts (at most one) background probe and
+    /// keeps returning `false` until that probe reports the helper reachable again.
+    private func xpcCallsAllowed(now: TimeInterval) -> Bool {
+        guard let until = xpcBackoffUntil else { return true }
+        if now >= until, helperProbeTask == nil, let client = commandClient {
+            startHelperProbe(client: client, startedAt: now)
+        }
+        return false
+    }
+
+    private func startHelperProbe(client: any FanCommandClient, startedAt: TimeInterval) {
+        let generation = helperProbeGeneration
+        helperProbeTask = Task { [weak self] in
+            let outcome: Result<HelperStateSnapshot, HelperXPCError>
+            do throws(HelperXPCError) {
+                outcome = .success(try await client.getHelperState())
+            } catch {
+                outcome = .failure(error)
+            }
+            await self?.finishHelperProbe(outcome, generation: generation, startedAt: startedAt)
+        }
+    }
+
+    private func finishHelperProbe(
+        _ outcome: Result<HelperStateSnapshot, HelperXPCError>,
+        generation: Int,
+        startedAt: TimeInterval
+    ) {
+        guard generation == helperProbeGeneration else { return }
+        helperProbeTask = nil
+        switch outcome {
+        case .success(let state):
+            recordXPCReachable()
+            lastHelperState = state
+            lastHelperError = state.lastError
+        case .failure(let error):
+            if Self.isConnectionFailure(error) {
+                recordXPCFailure(error, now: startedAt)
+            } else {
+                recordXPCReachable()
+            }
+            lastHelperError = error.description
+        }
+    }
+
+    private func recordXPCFailure(_ error: HelperXPCError, now: TimeInterval) {
+        guard Self.isConnectionFailure(error) else { return }
+        xpcConsecutiveFailures += 1
+        xpcBackoffUntil = now + Self.backoffSeconds(forConsecutiveFailures: xpcConsecutiveFailures)
+    }
+
+    /// Closes the breaker after any XPC call that reached the helper.
+    private func recordXPCReachable() {
+        guard xpcBackoffUntil != nil || xpcConsecutiveFailures > 0 else { return }
+        resetXPCCircuitBreaker()
+        // The helper may have released our hold (watchdog) or restarted while we were silent:
+        // force the next control tick to re-send targets instead of only heartbeating.
+        lastSentTargets.removeAll()
+        lastHeartbeatTime = nil
+    }
+
+    private func resetXPCCircuitBreaker() {
+        xpcBackoffUntil = nil
+        xpcConsecutiveFailures = 0
+        helperProbeGeneration += 1
+        helperProbeTask = nil
     }
 }

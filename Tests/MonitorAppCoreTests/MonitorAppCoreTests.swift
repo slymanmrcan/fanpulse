@@ -4,7 +4,7 @@ import HardwareSMC
 import HardwareSensors
 import HelperXPC
 import LoadSampler
-import MonitorAppCore
+@testable import MonitorAppCore
 import Synchronization
 import Testing
 import ThermalControlCore
@@ -118,6 +118,141 @@ private func makeMockM4Transport(cpuTemp: Double = 60.0, actualRPM: Double = 100
     transport.setDouble(key: "Tp01", type: .flt, value: cpuTemp)
     transport.setDouble(key: "Tg05", type: .flt, value: cpuTemp - 4.0)
     return transport
+}
+
+/// Spy simulating an unreachable helper: calls either succeed, throw `connectionUnavailable`
+/// immediately, or hang (like a `HelperXPCClient` request waiting out its timeout) until the test
+/// releases them or `hangLimit` elapses, then throw a timeout.
+private final class FlakyFanCommandClient: FanCommandClient, Sendable {
+    enum Mode: Sendable { case healthy, failing, hanging }
+
+    struct Log: Sendable {
+        var mode: Mode = .healthy
+        var hangReleased: Bool = false
+        var setTargetsCalls: Int = 0
+        var heartbeatCalls: Int = 0
+        var restoreCalls: Int = 0
+        var getStateCalls: Int = 0
+        var activeHold: Bool = false
+        var lastTargets: [Int: Double] = [:]
+
+        var totalCalls: Int { setTargetsCalls + heartbeatCalls + restoreCalls + getStateCalls }
+    }
+
+    private let log = Mutex(Log())
+    private let hangLimit: Duration
+
+    init(mode: Mode, hangLimit: Duration = .seconds(3)) {
+        self.hangLimit = hangLimit
+        log.withLock { $0.mode = mode }
+    }
+
+    var snapshot: Log { log.withLock { $0 } }
+
+    func setMode(_ mode: Mode) {
+        log.withLock {
+            $0.mode = mode
+            $0.hangReleased = false
+        }
+    }
+
+    func releaseHangingCalls() {
+        log.withLock { $0.hangReleased = true }
+    }
+
+    private func gate(_ mode: Mode) async throws(HelperXPCError) {
+        switch mode {
+        case .healthy:
+            return
+        case .failing:
+            throw .connectionUnavailable("Helper XPC request timed out after 25s")
+        case .hanging:
+            let clock = ContinuousClock()
+            let deadline = clock.now + hangLimit
+            while !log.withLock({ $0.hangReleased }) && clock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            throw .connectionUnavailable("Helper XPC request timed out after 5s")
+        }
+    }
+
+    private func state(_ l: Log) -> HelperStateSnapshot {
+        HelperStateSnapshot(
+            hasActiveHold: l.activeHold,
+            ownerPID: l.activeHold ? 1234 : 0,
+            appliedTargets: l.lastTargets,
+            thermalFloorActive: false,
+            thermalFloorMaxCelsius: nil,
+            isSleeping: false,
+            releasePending: false,
+            lastError: nil,
+            helperPID: 9999
+        )
+    }
+
+    func setFanTargets(_ targets: [Int: Double]) async throws(HelperXPCError) -> HelperCommandResponse {
+        let mode = log.withLock { l -> Mode in l.setTargetsCalls += 1; return l.mode }
+        try await gate(mode)
+        let s = log.withLock { l -> HelperStateSnapshot in
+            l.activeHold = true
+            l.lastTargets = targets
+            return state(l)
+        }
+        return HelperCommandResponse(ok: true, appliedTargets: targets, state: s)
+    }
+
+    func heartbeat() async throws(HelperXPCError) -> HelperCommandResponse {
+        let mode = log.withLock { l -> Mode in l.heartbeatCalls += 1; return l.mode }
+        try await gate(mode)
+        let s = log.withLock { state($0) }
+        return HelperCommandResponse(ok: true, appliedTargets: s.appliedTargets, state: s)
+    }
+
+    func restoreAutomatic() async throws(HelperXPCError) -> HelperCommandResponse {
+        let mode = log.withLock { l -> Mode in l.restoreCalls += 1; return l.mode }
+        try await gate(mode)
+        let s = log.withLock { l -> HelperStateSnapshot in
+            l.activeHold = false
+            l.lastTargets = [:]
+            return state(l)
+        }
+        return HelperCommandResponse(ok: true, appliedTargets: [:], state: s)
+    }
+
+    func getHelperState() async throws(HelperXPCError) -> HelperStateSnapshot {
+        let mode = log.withLock { l -> Mode in l.getStateCalls += 1; return l.mode }
+        try await gate(mode)
+        return log.withLock { state($0) }
+    }
+
+    func invalidate() {}
+}
+
+private func makeBreakerTestPoller(
+    client: FlakyFanCommandClient,
+    profile: ProfileMode = .aggressiveBuild
+) -> (HardwarePoller, InMemorySMCTransport) {
+    let transport = makeMockM4Transport(cpuTemp: 75.0, actualRPM: 1500.0)
+    let poller = HardwarePoller(
+        sensorReader: HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource()),
+        loadSampler: SystemLoadSampler(
+            cpuProvider: FixedCPUTickProvider(samples: [CPUTickSample(user: 10, system: 5, idle: 85, nice: 0)]),
+            gpuProvider: FixedGPUProvider(percent: 0.0)
+        ),
+        powerSourceProvider: FixedPowerSourceProvider(source: .ac),
+        commandClient: client,
+        preferences: MonitorPreferences(profileMode: profile),
+        heartbeatIntervalSeconds: 5.0
+    )
+    return (poller, transport)
+}
+
+/// Runs one tick and returns it with its wall-clock duration.
+private func timedPoll(_ poller: HardwarePoller, now: TimeInterval) async -> (MonitorSnapshot, Duration) {
+    let clock = ContinuousClock()
+    let start = clock.now
+    let snap = await poller.pollOnce(now: now)
+    return (snap, clock.now - start)
 }
 
 @Suite("MonitorAppCore Tests")
@@ -403,6 +538,123 @@ struct MonitorAppCoreTests {
         // Graceful shutdown restores F0Md=0 automatically
         await poller.gracefulShutdown()
         #expect((try? helperSMC.readUInt(key: "F0Md")) == 0)
+    }
+
+    @Test("XPC circuit breaker: ticks never wait on an unreachable helper during backoff, control resumes after recovery")
+    func testXPCCircuitBreakerSkipsBlockedHelperAndRecovers() async {
+        let spy = FlakyFanCommandClient(mode: .failing)
+        let (poller, transport) = makeBreakerTestPoller(client: spy)
+
+        // Tick 1: setFanTargets fails with a connection timeout -> breaker opens for 10s.
+        let snap1 = await poller.pollOnce(now: 100.0)
+        #expect(spy.snapshot.setTargetsCalls == 1)
+        #expect(snap1.helperError?.localizedCaseInsensitiveContains("unavailable") == true)
+        // MonitorAppState.autoReconcileHelperIfNeeded trigger: helperState == nil && error mentions "unavailable".
+        #expect(snap1.helperState == nil)
+        #expect(await poller.xpcBackoffUntil == 110.0)
+        #expect(await poller.isHelperXPCSuspended(now: 105.0))
+
+        // Helper now hangs: any XPC call the tick awaited would take ~3s.
+        spy.setMode(.hanging)
+        let callsBefore = spy.snapshot.totalCalls
+        transport.setDouble(key: "Tp01", type: .flt, value: 80.0)
+        for t in stride(from: 102.0, through: 108.0, by: 2.0) {
+            let (snap, elapsed) = await timedPoll(poller, now: t)
+            #expect(elapsed < .milliseconds(500), "tick at t=\(t) waited on XPC (\(elapsed))")
+            // Sensors keep polling at the normal cadence, the error stays visible.
+            #expect(snap.primaryDieCelsius == 80.0)
+            #expect(snap.helperError?.localizedCaseInsensitiveContains("unavailable") == true)
+            #expect(snap.helperState == nil)
+        }
+        #expect(spy.snapshot.totalCalls == callsBefore)
+
+        // Backoff elapsed: one background probe starts, but the tick still does not wait for it.
+        let (_, probeTick) = await timedPoll(poller, now: 110.0)
+        #expect(probeTick < .milliseconds(500))
+        #expect(spy.snapshot.getStateCalls == 1)
+        #expect(spy.snapshot.setTargetsCalls == 1)
+        let (_, secondProbeTick) = await timedPoll(poller, now: 112.0)
+        #expect(secondProbeTick < .milliseconds(500))
+        #expect(spy.snapshot.getStateCalls == 1, "only one probe in flight at a time")
+
+        // Probe times out -> backoff doubles to 20s from the probe start.
+        spy.releaseHangingCalls()
+        await poller.waitForHelperProbe()
+        #expect(await poller.xpcConsecutiveFailures == 2)
+        #expect(await poller.xpcBackoffUntil == 130.0)
+
+        // Helper comes back. Still inside the backoff window: nothing is sent.
+        spy.setMode(.healthy)
+        _ = await poller.pollOnce(now: 120.0)
+        #expect(spy.snapshot.getStateCalls == 1)
+        #expect(spy.snapshot.setTargetsCalls == 1)
+
+        // Window elapsed: probe succeeds -> breaker closes and the error clears.
+        _ = await poller.pollOnce(now: 130.0)
+        await poller.waitForHelperProbe()
+        #expect(spy.snapshot.getStateCalls == 2)
+        #expect(await poller.xpcBackoffUntil == nil)
+        #expect(await poller.xpcConsecutiveFailures == 0)
+
+        // Next tick re-establishes control with a fresh target write.
+        let resumed = await poller.pollOnce(now: 132.0)
+        #expect(spy.snapshot.setTargetsCalls == 2)
+        #expect(resumed.helperError == nil)
+        #expect(resumed.helperState?.hasActiveHold == true)
+        #expect((resumed.appliedTargetsRPM[0] ?? 0) > 0)
+
+        // Steady state: heartbeats flow again on the normal 5s cadence.
+        _ = await poller.pollOnce(now: 138.0)
+        #expect(spy.snapshot.heartbeatCalls >= 1 || spy.snapshot.setTargetsCalls >= 3)
+    }
+
+    @Test("XPC circuit breaker: refreshHelperState recovery, Silent release and shutdown behaviour while suspended")
+    func testXPCCircuitBreakerRefreshSilentAndShutdown() async {
+        let spy = FlakyFanCommandClient(mode: .failing)
+        let (poller, _) = makeBreakerTestPoller(client: spy)
+
+        _ = await poller.pollOnce(now: 10.0)
+        #expect(await poller.isHelperXPCSuspended(now: 11.0))
+
+        // Switching to Silent during backoff must not block on restoreAutomatic.
+        spy.setMode(.hanging)
+        var silent = MonitorPreferences(profileMode: .silent)
+        silent.menuBarDisplay = MenuBarDisplayOptions(showTemperature: true, showFanRPM: false)
+        let clock = ContinuousClock()
+        let start = clock.now
+        await poller.updatePreferences(silent)
+        #expect(clock.now - start < .milliseconds(500))
+        #expect(spy.snapshot.restoreCalls == 0)
+
+        // A successful refreshHelperState (Helper Status panel / auto-reconcile) closes the breaker.
+        spy.setMode(.healthy)
+        let state = await poller.refreshHelperState()
+        #expect(state != nil)
+        #expect(await poller.xpcBackoffUntil == nil)
+        #expect(await poller.currentHelperError() == nil)
+
+        // A failed refreshHelperState re-opens it.
+        spy.setMode(.failing)
+        #expect(await poller.refreshHelperState() == nil)
+        #expect(await poller.xpcBackoffUntil != nil)
+
+        // gracefulShutdown always attempts the release, even while suspended.
+        await poller.gracefulShutdown()
+        #expect(spy.snapshot.restoreCalls == 1)
+    }
+
+    @Test("XPC circuit breaker: backoff grows 10s -> 60s cap and only connection failures trip it")
+    func testXPCCircuitBreakerBackoffSchedule() {
+        #expect(HardwarePoller.backoffSeconds(forConsecutiveFailures: 1) == 10.0)
+        #expect(HardwarePoller.backoffSeconds(forConsecutiveFailures: 2) == 20.0)
+        #expect(HardwarePoller.backoffSeconds(forConsecutiveFailures: 3) == 40.0)
+        #expect(HardwarePoller.backoffSeconds(forConsecutiveFailures: 4) == 60.0)
+        #expect(HardwarePoller.backoffSeconds(forConsecutiveFailures: 50) == 60.0)
+
+        #expect(HardwarePoller.isConnectionFailure(.connectionUnavailable("Helper XPC request timed out after 25s")))
+        #expect(!HardwarePoller.isConnectionFailure(.malformedResponse))
+        #expect(!HardwarePoller.isConnectionFailure(.remoteError(code: .handoffFailed, message: "x")))
+        #expect(!HardwarePoller.isConnectionFailure(.protocolVersionMismatch(expected: 1, actual: 2)))
     }
 
     @Test("HardwarePoller caps active-control poll interval to heartbeatIntervalSeconds on battery to prevent watchdog expiry")
