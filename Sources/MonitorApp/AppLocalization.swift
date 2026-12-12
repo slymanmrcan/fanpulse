@@ -167,6 +167,22 @@ public struct AppStrings: Sendable {
     public var helperLoginItemsButton: String { t("Login Items", "Giriş Öğeleri") }
     public var helperRefreshHelp: String { t("Refresh helper status", "Helper durumunu yenile") }
     public var helperAutoNoHold: String { t("Auto (No Hold)", "Otomatik (Hold Yok)") }
+    var helperReleasePending: String { t("Auto unconfirmed", "Otomatik mod doğrulanamadı") }
+    var lockProtection: String {
+        t("Screen lock selects Silent until you choose a profile.",
+          "Ekran kilitlenince Silent seçilir. Yeni bir profil seçene kadar bu mod korunur.")
+    }
+    var lockedStop: String {
+        t("Silent selected on lock. Choose a profile to resume.",
+          "Kilitlenince Silent seçildi. Devam etmek için bir profil seç.")
+    }
+    func speedFault(_ fault: FanSpeedFault) -> String {
+        let target = String(format: "%.0f", fault.targetRPM)
+        let actual = String(format: "%.0f", fault.actualRPM)
+        return t("Fan \(fault.index + 1) speed mismatch. Target \(target), measured \(actual) RPM. Silent selected. Check the fan.",
+                 "Fan \(fault.index + 1) devir farkı. Hedef \(target), ölçüm \(actual) RPM. Silent seçildi. Fanı kontrol et.")
+    }
+    var helperCheckRequired: String { t("Check helper", "Servisi kontrol et") }
     public var helperThermalFloorEmergency: String { t("EMERGENCY OVERRIDE (≥95°C)", "ACİL OVERRIDE (≥95°C)") }
     public var helperThermalFloorReady: String { t("Armed (Standby)", "Hazır (Beklemede)") }
     public var ringBufferMemoryLabel: String { t("RingBuffer Memory Usage", "RingBuffer Bellek Kullanımı") }

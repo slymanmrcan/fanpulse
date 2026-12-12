@@ -12,6 +12,7 @@ public struct MenuBarRenderData: Sendable, Equatable {
     /// Normalized fan speed ratio in `[0.0, 1.0]`, quantized to 5% steps for minimal redraws.
     public let fanFillRatioQuantized: Int?
     public let options: MenuBarDisplayOptions
+    let hasFanFault: Bool
 
     public init(
         primaryCelsius: Double?,
@@ -20,7 +21,8 @@ public struct MenuBarRenderData: Sendable, Equatable {
         fanRPM: Double?,
         fanMinRPM: Double,
         fanMaxRPM: Double,
-        options: MenuBarDisplayOptions
+        options: MenuBarDisplayOptions,
+        hasFanFault: Bool = false
     ) {
         self.roundedCelsius = primaryCelsius.flatMap { $0.isFinite ? Int($0.rounded()) : nil }
         self.roundedCPUPercent = cpuLoadPercent.flatMap { $0.isFinite ? Int($0.rounded()) : nil }
@@ -36,6 +38,7 @@ public struct MenuBarRenderData: Sendable, Equatable {
             self.fanFillRatioQuantized = nil
         }
         self.options = options
+        self.hasFanFault = hasFanFault
     }
 
     public var fanFillFraction: CGFloat {
@@ -54,7 +57,7 @@ public enum MenuBarStatusRenderer {
 
     public static func renderImage(for data: MenuBarRenderData) -> NSImage {
         let iconImage = NSImage(
-            systemSymbolName: "fan.fill",
+            systemSymbolName: data.hasFanFault ? "exclamationmark.triangle.fill" : "fan.fill",
             accessibilityDescription: "FanPulse"
         )?.withSymbolConfiguration(.init(pointSize: 12.0, weight: .medium))
 

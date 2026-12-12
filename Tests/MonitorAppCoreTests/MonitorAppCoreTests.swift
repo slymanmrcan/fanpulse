@@ -41,6 +41,7 @@ private struct EmptyHIDSource: HIDTemperatureSource {
 }
 
 private final class SpyFanCommandClient: FanCommandClient, Sendable {
+    let beforeTargetReply = Mutex<(@Sendable () async -> Void)?>(nil)
     struct Log: Sendable {
         var setTargetsCalls: [[Int: Double]] = []
         var heartbeatCount: Int = 0
@@ -77,6 +78,8 @@ private final class SpyFanCommandClient: FanCommandClient, Sendable {
             l.lastTargets = targets
             return makeState(hold: true, targets: targets)
         }
+        let callback = beforeTargetReply.withLock { $0 }
+        await callback?()
         return HelperCommandResponse(ok: true, appliedTargets: targets, state: state)
     }
 
@@ -571,6 +574,11 @@ struct MonitorAppCoreTests {
         // Backoff elapsed: one background probe starts, but the tick still does not wait for it.
         let (_, probeTick) = await timedPoll(poller, now: 110.0)
         #expect(probeTick < .milliseconds(500))
+        // The poll can return before the background probe starts.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while spy.snapshot.getStateCalls == 0 && ContinuousClock.now < deadline {
+            await Task.yield()
+        }
         #expect(spy.snapshot.getStateCalls == 1)
         #expect(spy.snapshot.setTargetsCalls == 1)
         let (_, secondProbeTick) = await timedPoll(poller, now: 112.0)
@@ -838,5 +846,131 @@ struct MonitorAppCoreTests {
         let without = String(decoding: try JSONEncoder().encode(entry(nil)), as: UTF8.self)
         #expect(withWarn.contains("\"sensorWarn\":\"noTemperatureSensors\""))
         #expect(!without.contains("sensorWarn"))
+    }
+
+    // MARK: - Fan safety regressions (docs/SAFETY-FIXES.tr.md)
+
+    @Test("Loss of the fan inventory releases the last hold", arguments: [ProfileMode.manual, .aggressiveBuild])
+    func auditFanLoss(profile: ProfileMode) async {
+        let client = FlakyFanCommandClient(mode: .healthy)
+        let (poller, transport) = makeBreakerTestPoller(client: client, profile: profile)
+        _ = await poller.pollOnce(now: 100)
+        #expect(client.snapshot.activeHold)
+        transport.set(key: "FNum", type: .ui8, bytes: [0])
+        let lost = await poller.pollOnce(now: 106)
+        #expect(lost.sensorWarning == "invalidFanTelemetry")
+        #expect(lost.appliedTargetsRPM.isEmpty)
+        #expect(client.snapshot.heartbeatCalls == 0)
+        #expect(client.snapshot.restoreCalls == 1)
+        #expect(!client.snapshot.activeHold)
+        transport.set(key: "FNum", type: .ui8, bytes: [1])
+        let recovered = await poller.pollOnce(now: 112)
+        #expect(recovered.sensorWarning == nil)
+        #expect(!recovered.appliedTargetsRPM.isEmpty)
+    }
+
+    @Test("An unreachable helper cannot confirm any new applied RPM")
+    func auditUnconfirmedTargets() async {
+        let client = FlakyFanCommandClient(mode: .failing)
+        let (poller, _) = makeBreakerTestPoller(client: client)
+        let snapshot = await poller.pollOnce(now: 100)
+        #expect(snapshot.helperError != nil)
+        #expect(snapshot.appliedTargetsRPM.isEmpty)
+    }
+
+    @Test("Invalid maximum RPM must not produce a lower fan target", arguments: [ProfileMode.manual, .aggressiveBuild])
+    func auditInvalidBounds(profile: ProfileMode) async {
+        let client = FlakyFanCommandClient(mode: .healthy)
+        let (poller, transport) = makeBreakerTestPoller(client: client, profile: profile)
+        _ = await poller.pollOnce(now: 100)
+        #expect(client.snapshot.activeHold)
+        transport.setDouble(key: "F0Mx", type: .flt, value: 0)
+        transport.setDouble(key: "Tp01", type: .flt, value: 96)
+        let snapshot = await poller.pollOnce(now: 106)
+        #expect(snapshot.primaryDieCelsius == 96)
+        #expect(client.snapshot.setTargetsCalls == 1)
+        #expect(!client.snapshot.activeHold)
+    }
+
+    @Test("A delayed takeover reply cannot rearm control after a lock")
+    func silentDuringTakeover() async {
+        let spy = SpyFanCommandClient()
+        let reader = HardwareSensorReader(smc: SMCClient(transport: makeMockM4Transport()), hid: EmptyHIDSource())
+        let poller = HardwarePoller(sensorReader: reader, commandClient: spy,
+                                    preferences: MonitorPreferences(profileMode: .manual))
+        spy.beforeTargetReply.withLock { callback in
+            callback = { [weak poller] in
+                await poller?.updatePreferences(MonitorPreferences(profileMode: .silent))
+            }
+        }
+        let late = await poller.pollOnce(now: 100)
+        #expect(late.profileMode == .silent)
+        #expect(late.appliedTargetsRPM.isEmpty)
+        #expect(spy.snapshot.restoreCount >= 1)
+        #expect(!spy.snapshot.activeHold)
+        await poller.handleSystemWake()
+        _ = await poller.pollOnce(now: 120)
+        #expect(spy.snapshot.setTargetsCalls.count == 1)
+        #expect(spy.snapshot.heartbeatCount == 0)
+    }
+
+    @Test("Sustained RPM drift stops active profiles until explicit reselection", arguments: [ProfileMode.aggressiveBuild, .manual])
+    func persistentFanSpeedFault(profile: ProfileMode) async {
+        let client = FlakyFanCommandClient(mode: .healthy)
+        let (poller, transport) = makeBreakerTestPoller(client: client, profile: profile)
+        transport.setDouble(key: "F0Ac", type: .flt, value: 0)
+        let initial = await poller.pollOnce(now: 100)
+        #expect(initial.fanSpeedFault == nil)
+        for t in [102.0, 104, 106, 108, 110] {
+            let snapshot = await poller.pollOnce(now: t)
+            #expect(snapshot.fanSpeedFault == nil)
+            #expect(client.snapshot.activeHold)
+        }
+        let fault = await poller.pollOnce(now: 112)
+        #expect(fault.fanSpeedFault?.index == 0)
+        #expect(fault.fanSpeedFault?.actualRPM == 0)
+        #expect(fault.sensorWarning == "fanSpeedMismatch")
+        #expect(fault.appliedTargetsRPM.isEmpty)
+        #expect(fault.profileMode == .silent)
+        #expect(client.snapshot.restoreCalls == 1)
+        #expect(!client.snapshot.activeHold)
+        let calls = client.snapshot.totalCalls
+        await poller.handleSystemWake()
+        transport.setDouble(key: "F0Ac", type: .flt, value: 1000)
+        _ = await poller.pollOnce(now: 130)
+        #expect(client.snapshot.totalCalls == calls)
+        await poller.updatePreferences(MonitorPreferences(profileMode: .manual))
+        _ = await poller.pollOnce(now: 132)
+        #expect(client.snapshot.activeHold)
+    }
+
+    @Test("Healthy readings, wake and gaps break a sequence of RPM mismatches")
+    func intermittentFanSpeedFault() async {
+        let client = FlakyFanCommandClient(mode: .healthy)
+        let (poller, transport) = makeBreakerTestPoller(client: client, profile: .manual)
+        await poller.updatePreferences(MonitorPreferences(profileMode: .manual, manualTargetsRPM: [0: 3000]))
+        for t in [100.0, 102, 107, 111, 115, 120, 160, 165] {
+            transport.setDouble(key: "F0Ac", type: .flt, value: t == 111 ? 2400 : 2000)
+            #expect(await poller.pollOnce(now: t).fanSpeedFault == nil)
+        }
+        await poller.handleSystemWake()
+        #expect(await poller.pollOnce(now: 170).fanSpeedFault == nil)
+        #expect(client.snapshot.activeHold)
+        #expect(client.snapshot.restoreCalls == 0)
+    }
+
+    @Test("A second fan running too fast also triggers the safety stop")
+    func multipleFanSpeedFault() async {
+        let client = FlakyFanCommandClient(mode: .healthy)
+        let (poller, transport) = makeBreakerTestPoller(client: client, profile: .manual)
+        transport.set(key: "FNum", type: .ui8, bytes: [2])
+        transport.setDouble(key: "F0Ac", type: .flt, value: 1000)
+        transport.setDouble(key: "F1Ac", type: .flt, value: 1800)
+        transport.setDouble(key: "F1Mn", type: .flt, value: 1000)
+        transport.setDouble(key: "F1Mx", type: .flt, value: 4900)
+        for t in [100.0, 105, 110] { _ = await poller.pollOnce(now: t) }
+        let snapshot = await poller.pollOnce(now: 115)
+        #expect(snapshot.fanSpeedFault == FanSpeedFault(index: 1, targetRPM: 1000, actualRPM: 1800))
+        #expect(!client.snapshot.activeHold)
     }
 }

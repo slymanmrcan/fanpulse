@@ -662,4 +662,89 @@ struct HelperXPCTests {
         #expect(action == .nominal(maxCelsius: 68.0))
         #expect(observedHoldInsideRead.withLock { $0 } == true)
     }
+
+    // MARK: - Fan safety regressions (docs/SAFETY-FIXES.tr.md)
+
+    @Test("Emergency max retries after a failed write while the die is still hot")
+    func auditEmergencyRetry() throws {
+        let source = CountingThermalSource(initialCelsius: 96)
+        let h = try makeTestHarness(thermalSource: source)
+        defer { h.server.invalidate() }
+        let id = UUID()
+        #expect(h.controller.setFanTargets(connectionID: id, pid: 101, targets: [0: 1400]).ok)
+        h.transport.setWriteInterceptor { key, _, _ in
+            key == "F0Tg" ? .reject(.notWritable(key)) : .accept
+        }
+        h.controller.thermalFloorTick()
+        #expect(h.controller.getHelperState().lastError != nil)
+        #expect(!h.controller.getHelperState().thermalFloorActive)
+        #expect(!h.controller.setFanTargets(connectionID: id, pid: 101, targets: [0: 1200]).ok)
+        h.transport.setWriteInterceptor(nil)
+        source.setCelsius(92)
+        h.controller.thermalFloorTick()
+        #expect(h.controller.getHelperState().thermalFloorActive)
+        #expect(try h.clientSMC.readDouble(key: "F0Tg") == 4900)
+        #expect(try h.clientSMC.readUInt(key: "F0Md") == 1)
+        #expect(h.controller.getHelperState().lastError == nil)
+        h.transport.clearWriteLog()
+        h.controller.thermalFloorTick()
+        #expect(h.transport.writeLog.isEmpty)
+    }
+
+    @Test("A stuck Ftst flag must keep the release pending")
+    func auditFtst() throws {
+        let h = try makeTestHarness()
+        defer { h.server.invalidate() }
+        try h.handoff.acquire(targets: [0: 1800])
+        h.transport.setWriteInterceptor { key, _, _ in
+            key == "Ftst" ? .storeCustom([1]) : .accept
+        }
+        #expect(h.handoff.release() == .pendingRetry(stuckFans: [0]))
+        #expect(try h.clientSMC.readUInt(key: "Ftst") == 1)
+        #expect(h.controller.setFanTargets(connectionID: UUID(), pid: 101, targets: [0: 1500]).errorCode == .releasePending)
+        h.transport.setWriteInterceptor(nil)
+        h.controller.watchdogTick()
+        #expect(try h.clientSMC.readUInt(key: "Ftst") == 0)
+    }
+
+    @Test("Losing capabilities during release must preserve the retry", arguments: [UInt8(0), 1, 255])
+    func auditCapabilities(remainingFans: UInt8) throws {
+        let h = try makeTestHarness(transport: makeM4Transport(fanCount: 2))
+        defer { h.server.invalidate() }
+        try h.handoff.acquire(targets: [0: 1800, 1: 2000])
+        h.handoff.invalidateCapabilities()
+        h.transport.set(key: "FNum", type: .ui8, bytes: [remainingFans])
+        #expect(h.handoff.release() == .pendingRetry(stuckFans: [0, 1]))
+        h.transport.set(key: "FNum", type: .ui8, bytes: [2])
+        h.controller.watchdogTick()
+        #expect(try h.clientSMC.readUInt(key: "F0Md") == 0)
+        #expect(try h.clientSMC.readUInt(key: "F1Md") == 0)
+    }
+
+    @Test("A transient failure during startup must not leave an orphaned manual fan", arguments: ["FNum", "F0Md", "Ftst"])
+    func auditStartup(key: String) throws {
+        let h = try makeTestHarness()
+        defer { h.server.invalidate() }
+        h.transport.set(key: "F0Md", type: .ui8, bytes: [1])
+        h.transport.set(key: key, type: .ui8, bytes: [])
+        h.controller.reconcileOnStartup()
+        #expect(h.controller.getHelperState().releasePending)
+        h.transport.set(key: key, type: .ui8, bytes: [1])
+        h.controller.watchdogTick()
+        #expect(try h.clientSMC.readUInt(key: "F0Md") == 0)
+        #expect(!h.controller.getHelperState().releasePending)
+        #expect(h.controller.getHelperState().lastError == nil)
+    }
+
+    @Test("The helper rejects invalid RPM limits and recovers when they become readable")
+    func auditHelperBounds() throws {
+        let h = try makeTestHarness()
+        defer { h.server.invalidate() }
+        h.transport.setDouble(key: "F0Mx", type: .flt, value: 0)
+        let id = UUID()
+        #expect(!h.controller.setFanTargets(connectionID: id, pid: 101, targets: [0: 2300]).ok)
+        #expect(h.transport.writeLog.isEmpty)
+        h.transport.setDouble(key: "F0Mx", type: .flt, value: 4900)
+        #expect(h.controller.setFanTargets(connectionID: id, pid: 101, targets: [0: 2300]).ok)
+    }
 }

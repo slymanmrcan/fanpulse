@@ -165,6 +165,10 @@ let package = Package(
             path: "Tests/HelperXPCTests"
         ),
         .testTarget(
+            name: "MonitorAppTests",
+            dependencies: ["MonitorApp", "MonitorAppCore", "HardwareSMC", "HardwareSensors"]
+        ),
+        .testTarget(
             name: "MonitorAppCoreTests",
             dependencies: [
                 "MonitorAppCore",

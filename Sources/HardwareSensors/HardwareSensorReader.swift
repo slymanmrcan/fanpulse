@@ -145,7 +145,9 @@ public final class HardwareSensorReader: Sendable {
 
     /// Reads read-only fan telemetry (`FNum`, `F*Ac/Mn/Mx/Tg/md/Md`, `Ftst`).
     public func readFanSystem() throws(SMCError) -> FanSystemSnapshot {
-        let fanCount = Int((try? smc.readUInt(key: "FNum")) ?? 0)
+        let count = (try? smc.readUInt(key: "FNum")) ?? 0
+        guard count <= 10 else { throw .codecError("Invalid fan count") }
+        let fanCount = Int(count)
         var fans: [FanSnapshot] = []
         fans.reserveCapacity(fanCount)
 

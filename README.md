@@ -64,13 +64,13 @@ Apple Silicon Macs prioritize acoustics and often keep fans near idle (`~1000 RP
 
 ## Security & Fail-Safe Model
 
-FanPulse is designed so a bug or crash can **never** leave your Mac stuck with stalled fans:
+FanPulse attempts to return fan control to macOS after a failure. It cannot confirm the handoff if the hardware stops responding.
 
 | Layer | Protection |
 | :--- | :--- |
 | **SMC Write Allowlist** | `SMCClient` only permits writes to `Ftst`, `FS! `, `F[0-9]Md`, `F[0-9]md`, and `F[0-9]Tg`. |
 | **Mutual XPC Pinning** | `CodeSigningPolicy` enforces Developer ID Team ID or strict 40-hex `cdhash` pinning (fail-closed). |
-| **Heartbeat Watchdog** | If the menu bar app crashes or hangs for 15 seconds, the helper immediately restores macOS Auto. |
+| **Heartbeat Watchdog** | The helper checks for a 15-second timeout every 5 seconds. Outside an active takeover or emergency override, it attempts to restore and verify macOS Auto on expiry. |
 | **Root `ThermalFloor`** | Independent root safety loop overrides to 100% max RPM at ≥ 95 °C (clears `< 90 °C`, auto-fallback on 3 sensor faults). |
 | **Sleep / Signals** | `WillSleep`, `SIGTERM`, and `SIGINT` abort active takeovers immediately and hand fans back to macOS. |
 

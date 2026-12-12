@@ -64,6 +64,18 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
         }
         self.appState = state
 
+        // These events only relinquish control. Unlock never reactivates a profile.
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(sessionLocked(_:)),
+            name: Notification.Name("com.apple.screenIsLocked"), object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(sessionLocked(_:)),
+            name: NSWorkspace.sessionDidResignActiveNotification, object: nil
+        )
+        state.checkConsoleSession()
+
         setupStatusItem()
         setupPopover(state: state)
         syncGlobalHotkey(enabled: state.preferences.globalHotkeyEnabled)
@@ -71,6 +83,8 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        DistributedNotificationCenter.default().removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         hotkeyManager.unregister()
         guard let state = appState else {
             return .terminateNow
@@ -93,6 +107,10 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    @objc private func sessionLocked(_ notification: Notification) {
+        appState?.handleSessionLock()
     }
 
     // MARK: - Single-Instance Guard

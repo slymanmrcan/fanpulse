@@ -26,6 +26,22 @@ public struct PopoverRootView: View {
 
         VStack(alignment: .leading, spacing: 11) {
             headerSection
+            if let fault = state.speedFault {
+                Label(state.strings.speedFault(fault), systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.caption.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if state.stoppedOnLock {
+                Label(state.strings.lockedStop, systemImage: "lock.shield")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if (state.stoppedOnLock || state.speedFault != nil),
+               state.snapshot?.helperState?.releasePending == true || state.snapshot?.helperError != nil {
+                Text(state.strings.helperReleasePending)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.orange)
+            }
             if state.hasHardwareFans {
                 profileSelectorSection
 
@@ -344,6 +360,20 @@ public struct PopoverRootView: View {
                         ChartSeriesStyle(label: state.strings.fanTargetLabel, points: history.fanTargetRPM, color: .mint, dashed: true),
                     ]
                 )
+                if let snapshot = state.snapshot {
+                    ForEach(snapshot.fanSystem.fans, id: \.index) { fan in
+                        let target = snapshot.appliedTargetsRPM[fan.index] ?? fan.targetRPM
+                        HStack {
+                            Label("Fan \(fan.index + 1)", systemImage: "fan")
+                            Spacer()
+                            Text("\(state.strings.fanActualLabel) \(String(format: "%.0f", fan.actualRPM))")
+                            Text("\(state.strings.fanTargetLabel) \(target.map { String(format: "%.0f", $0) } ?? "—") RPM")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption.monospacedDigit())
+                        .padding(.horizontal, 6)
+                    }
+                }
             }
 
             if let snap = state.snapshot, !snap.temperatures.isEmpty {
@@ -450,6 +480,9 @@ public struct PopoverRootView: View {
                     }
 
                     if state.hasHardwareFans {
+                        Label(s.lockProtection, systemImage: "lock.shield")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                         Toggle(s.globalHotkeyToggle, isOn: $state.preferences.globalHotkeyEnabled)
                         Text(s.globalHotkeyFootnote)
                             .font(.caption2)

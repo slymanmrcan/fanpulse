@@ -6,8 +6,10 @@
 # refuses to spawn ad-hoc signed daemons without an Apple Team ID certificate.
 #
 # Usage:
+#   ./scripts/install-helper-dev.sh verify [/Applications/FanPulse.app]
 #   sudo ./scripts/install-helper-dev.sh [install|uninstall] [/Applications/FanPulse.app]
 set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 LABEL="com.fanpulse.helper"
 DEST="/Library/PrivilegedHelperTools/${LABEL}"
@@ -15,30 +17,44 @@ PLIST="/Library/LaunchDaemons/${LABEL}.plist"
 ACTION="${1:-install}"
 APP_PATH="${2:-/Applications/FanPulse.app}"
 
-if [[ "${EUID}" -ne 0 ]]; then
+if [[ "${ACTION}" != verify && "${EUID}" -ne 0 ]]; then
     echo "ERROR: Please run with sudo:" >&2
     echo "  sudo $0 ${ACTION} ${APP_PATH}" >&2
     exit 1
 fi
 
-launchctl bootout "system/${LABEL}" 2>/dev/null || true
+cdhash() {
+    codesign -dvvv "$1" 2>&1 | awk -F= '/^CDHash=/{print $2}'
+}
 
 case "${ACTION}" in
-    install)
-        HELPER_SRC="${APP_PATH}/Contents/Library/LaunchDaemons/FanControlHelper"
-        if [[ ! -x "${HELPER_SRC}" ]]; then
-            echo "ERROR: Helper binary not found at ${HELPER_SRC}" >&2
-            echo "       Build and install first: ./scripts/bundle-app.sh --install" >&2
+    install|verify)
+        # Verify and install the same private copy. The original app can change
+        # during installation, and ad-hoc signatures require a trusted local build.
+        STAGE="$(mktemp -d /private/tmp/fanpulse-install.XXXXXXXX)"
+        trap 'rm -rf -- "${STAGE}"' EXIT
+        APP="${STAGE}/FanPulse.app"
+        cp -R -P -X "${APP_PATH}" "${APP}"
+        HELPER_SRC="${APP}/Contents/Library/LaunchDaemons/FanControlHelper"
+        SYMLINK="$(find "${APP}" -type l -print -quit)"
+        if [[ -n "${SYMLINK}" || ! -f "${HELPER_SRC}" || ! -x "${HELPER_SRC}" ]]; then
+            echo "ERROR: Expected a self-contained FanPulse bundle with an executable helper." >&2
             exit 1
         fi
 
-        APP_CDHASH="$(codesign -dvvv "${APP_PATH}" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}')"
-        if [[ -z "${APP_CDHASH}" ]]; then
-            echo "ERROR: Could not extract CDHash from ${APP_PATH}" >&2
+        codesign --verify --strict --deep -R='identifier "com.fanpulse.app"' "${APP}"
+        codesign --verify --strict -R='identifier "com.fanpulse.helper"' "${HELPER_SRC}"
+        APP_CDHASH="$(cdhash "${APP}")"
+        PIN="$(plutil -extract FanPulseHelperCDHash raw "${APP}/Contents/Info.plist")"
+        if [[ ! "${APP_CDHASH}" =~ ^[0-9a-f]{40}$ || ! "${PIN}" =~ ^[0-9a-f]{40}$ || "${PIN}" != "$(cdhash "${HELPER_SRC}")" ]]; then
+            echo "ERROR: Invalid app CDHash or mismatched helper pin." >&2
             exit 1
         fi
+        echo "==> Verified local app and helper signatures and CDHash pin."
+        if [[ "${ACTION}" == verify ]]; then exit 0; fi
 
         mkdir -p /Library/PrivilegedHelperTools
+        launchctl bootout "system/${LABEL}" 2>/dev/null || true
         install -m 755 -o root -g wheel "${HELPER_SRC}" "${DEST}"
 
         cat > "${PLIST}" <<EOF
@@ -76,11 +92,12 @@ EOF
         echo "    Click the refresh icon in FanPulse Settings to verify connection."
         ;;
     uninstall)
+        launchctl bootout "system/${LABEL}" 2>/dev/null || true
         rm -f "${DEST}" "${PLIST}"
         echo "==> Removed ${LABEL} LaunchDaemon."
         ;;
     *)
-        echo "Usage: sudo $0 [install|uninstall] [/Applications/FanPulse.app]" >&2
+        echo "Usage: $0 [verify|install|uninstall] [/Applications/FanPulse.app]" >&2
         exit 64
         ;;
 esac

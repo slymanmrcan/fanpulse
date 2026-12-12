@@ -35,6 +35,8 @@ public final class HelperController: Sendable {
     private struct State: Sendable {
         var sessions: SessionRegistry
         var thermalFloor: RootThermalFloor
+        var emergencyMaxApplied = false
+        var startupCheckPending = false
         var isSleeping: Bool = false
         var isTerminating: Bool = false
         var inFlightTakeovers: Int = 0
@@ -112,9 +114,15 @@ public final class HelperController: Sendable {
         let outcome = hardwareLock.withLock { _ in
             StartupFanReconcile.reconcile(client: smcClient, handoff: handoff)
         }
-        if case .reconcilePendingRetry(_, let stuck, _) = outcome {
-            state.withLock { s in
-                s.lastError = "Startup reconcile pending retry for fans \(stuck)"
+        state.withLock { s in
+            if case .reconcilePendingRetry(_, let stuck, _) = outcome {
+                s.startupCheckPending = !handoff.isReleasePending
+                s.lastError = s.startupCheckPending
+                    ? "Startup fan verification pending retry"
+                    : "Startup release pending retry for fans \(stuck)"
+            } else if s.startupCheckPending {
+                s.startupCheckPending = false
+                s.lastError = nil
             }
         }
         return outcome
@@ -222,6 +230,21 @@ public final class HelperController: Sendable {
                 ))
             }
 
+            if s.startupCheckPending || handoff.isReleasePending {
+                return .respond(makeErrorResponse(
+                    code: .releasePending,
+                    message: "Waiting for automatic fan control verification",
+                    state: s
+                ))
+            }
+
+            // A failed emergency command must not acknowledge or queue a new client target.
+            if s.thermalFloor.isOverrideActive && !s.emergencyMaxApplied {
+                return .respond(makeErrorResponse(
+                    code: .handoffFailed, message: s.lastError ?? "Emergency max RPM pending", state: s
+                ))
+            }
+
             let now = clock.nowSeconds
             switch s.sessions.acquireOrUpdate(
                 connectionID: connectionID,
@@ -273,6 +296,10 @@ public final class HelperController: Sendable {
         // Execute potentially long (up to 20s) hardware takeover OUTSIDE `state` lock
         // so sleep/terminate handlers can immediately abort it without blocking.
         let acquireResult: Result<[Int: Double], any Error> = hardwareLock.withLock { _ in
+            // The thermal timer may have taken priority while this command waited.
+            if state.withLock({ $0.thermalFloor.isOverrideActive }) {
+                return .failure(HelperXPCError.remoteError(code: .handoffFailed, message: "Emergency max RPM took priority"))
+            }
             do {
                 let applied = try handoff.acquire(targets: targets) { [weak self] in
                     self?.shouldAbortTakeover(expectedGeneration: expectedGeneration) ?? true
@@ -307,6 +334,9 @@ public final class HelperController: Sendable {
         }
 
         return state.withLock { s in
+            if s.thermalFloor.isOverrideActive && s.emergencyMaxApplied {
+                return HelperCommandResponse(ok: true, appliedTargets: handoff.lastAppliedTargets, state: makeSnapshot(from: s))
+            }
             switch acquireResult {
             case .success(let applied):
                 _ = s.sessions.recordHeartbeat(connectionID: connectionID, nowSeconds: clock.nowSeconds)
@@ -320,8 +350,8 @@ public final class HelperController: Sendable {
                 )
 
             case .failure(let error):
-                // Rollback session if takeover failed and no manual fans remain active.
-                if handoff.activeManualFans.isEmpty {
+                // A pending release must not be held open by client heartbeats.
+                if handoff.activeManualFans.isEmpty || handoff.isReleasePending {
                     _ = s.sessions.release(connectionID: connectionID)
                 }
                 let errMsg = String(describing: error)
@@ -495,6 +525,11 @@ public final class HelperController: Sendable {
                 }
             }
         } else if shouldRetryPending {
+            if state.withLock({ $0.startupCheckPending }) {
+                smcClient.invalidateCaches()
+                reconcileOnStartup()
+                return
+            }
             switch hardwareLock.withLock({ _ in handoff.retryPendingReleaseIfNeeded() }) {
             case .pendingRetry(let stuck)?:
                 state.withLock { s in
@@ -548,13 +583,18 @@ public final class HelperController: Sendable {
             let action = s.thermalFloor.evaluate(hasActiveHold: hasActiveHold, currentTemp: sampledTemp)
 
             switch action {
-            case .idleSkipped, .nominal, .maintainEmergencyMax:
+            case .idleSkipped, .nominal:
                 return (action, .none)
 
+            case .maintainEmergencyMax:
+                return (action, s.emergencyMaxApplied ? .none : .engageMax(generation: s.lifecycleGeneration))
+
             case .engageEmergencyMax:
+                s.emergencyMaxApplied = false
                 return (action, .engageMax(generation: s.lifecycleGeneration))
 
             case .clearEmergency:
+                s.emergencyMaxApplied = false
                 if let session = s.sessions.activeSession {
                     return (action, .restoreTargets(session.requestedTargets, generation: s.lifecycleGeneration))
                 } else {
@@ -562,6 +602,7 @@ public final class HelperController: Sendable {
                 }
 
             case .sensorFaultFallbackToAuto(let misses):
+                s.emergencyMaxApplied = false
                 _ = s.sessions.release(connectionID: nil, force: true)
                 s.lifecycleGeneration &+= 1
                 s.lastError = "Root ThermalFloor sensor fault (\(misses) consecutive misses) — released to macOS Auto"
@@ -614,6 +655,7 @@ public final class HelperController: Sendable {
         abortTakeover.withLock { $0 = true }
         let isTerminating: Bool = state.withLock { s in
             s.isSleeping = true
+            s.emergencyMaxApplied = false
             s.wakeGeneration &+= 1
             s.lifecycleGeneration &+= 1
             return s.isTerminating
@@ -740,10 +782,13 @@ public final class HelperController: Sendable {
             }
         }
         state.withLock { s in
+            guard s.lifecycleGeneration == expectedGeneration, s.thermalFloor.isOverrideActive else { return }
             switch res {
             case .success:
+                s.emergencyMaxApplied = true
                 s.lastError = nil
             case .failure(let error):
+                s.emergencyMaxApplied = false
                 s.lastError = "Root ThermalFloor emergency max failed: \(error)"
             }
         }
@@ -755,10 +800,10 @@ public final class HelperController: Sendable {
             hasActiveHold: s.sessions.hasActiveSession,
             ownerPID: s.sessions.activeSession?.ownerPID ?? 0,
             appliedTargets: handoff.lastAppliedTargets,
-            thermalFloorActive: s.thermalFloor.isOverrideActive,
+            thermalFloorActive: s.thermalFloor.isOverrideActive && s.emergencyMaxApplied,
             thermalFloorMaxCelsius: s.thermalFloor.lastObservedCelsius,
             isSleeping: s.isSleeping,
-            releasePending: handoff.isReleasePending,
+            releasePending: s.startupCheckPending || handoff.isReleasePending,
             isTerminating: s.isTerminating,
             lastError: s.lastError,
             helperPID: helperPID

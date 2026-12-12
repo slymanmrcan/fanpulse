@@ -4,6 +4,12 @@ import HelperXPC
 import LoadSampler
 import ThermalControlCore
 
+package struct FanSpeedFault: Sendable, Equatable {
+    package let index: Int
+    package let targetRPM: Double
+    package let actualRPM: Double
+}
+
 /// Immutable telemetry + control snapshot emitted by `HardwarePoller` to the UI layer.
 public struct MonitorSnapshot: Sendable, Equatable {
     public let timestamp: TimeInterval
@@ -17,8 +23,9 @@ public struct MonitorSnapshot: Sendable, Equatable {
     public let helperState: HelperStateSnapshot?
     public let helperError: String?
     public let effectivePollIntervalSeconds: Double?
-    /// Non-nil when the poller could not read any temperature sensor this tick.
+    /// Missing temperature sensors, invalid fan telemetry or sustained RPM deviation.
     public let sensorWarning: String?
+    package var fanSpeedFault: FanSpeedFault?
 
     public init(
         timestamp: TimeInterval,
@@ -110,6 +117,11 @@ public actor HardwarePoller {
     private var helperProbeTask: Task<Void, Never>?
     private var helperProbeGeneration: Int = 0
     private var lastSentTargets: [Int: Double] = [:]
+    private var targetWriteInFlight = false
+    private var controlGeneration = 0
+    private var speedMismatchSince: [Int: TimeInterval] = [:]
+    private static let speedMismatchSeconds = 10.0
+    private static let maximumSampleGap = 1.5 * HelperXPCConstants.defaultHeartbeatIntervalSeconds
     private var lastHeartbeatTime: TimeInterval?
     private var lastTickTime: TimeInterval?
     private var lastHelperState: HelperStateSnapshot?
@@ -161,6 +173,7 @@ public actor HardwarePoller {
     /// Called on `NSWorkspace.didWakeNotification`: SMC key layout / sensor state may have changed
     /// across sleep, so drop cached discovery and filter history and rescan on the next tick.
     public func handleSystemWake() {
+        speedMismatchSince.removeAll()
         sensorReader.invalidateDiscovery()
         consecutiveEmptyTemperatureTicks = 0
         lastRediscoveryTime = nil
@@ -197,11 +210,40 @@ public actor HardwarePoller {
         if previousMode != newPreferences.profileMode || previousCustom != newPreferences.customCurve {
             engine.setProfile(newPreferences.resolvedThermalProfile())
             lastSentTargets.removeAll()
+            speedMismatchSince.removeAll()
         }
 
-        if newPreferences.profileMode == .silent && hasActiveHold {
-            await releaseToAutomaticIfNeeded()
+        if newPreferences.profileMode == .silent && previousMode != .silent {
+            // A lock can arrive while the initial XPC takeover is still awaiting its reply.
+            controlGeneration &+= 1
+            if hasActiveHold || targetWriteInFlight {
+                await releaseToAutomaticIfNeeded(bypassCircuitBreaker: true)
+            }
         }
+    }
+
+    // Compare each tachometer with the previously acknowledged command. The current
+    // tick's new command has not had time to affect the measured speed yet.
+    private func checkFanSpeeds(_ fans: [FanSnapshot], now: TimeInterval) -> FanSpeedFault? {
+        guard hasActiveHold, lastHelperError == nil, !fans.isEmpty,
+              !preferences.profileMode.isAutomaticOnly else {
+            speedMismatchSince.removeAll()
+            return nil
+        }
+        for fan in fans {
+            guard let target = lastSentTargets[fan.index],
+                  abs(fan.actualRPM - target) > max(400, target * 0.20) ||
+                    (target > 0 && fan.actualRPM <= 0) else {
+                speedMismatchSince[fan.index] = nil
+                continue
+            }
+            let since = speedMismatchSince[fan.index] ?? now
+            speedMismatchSince[fan.index] = since
+            if now - since >= Self.speedMismatchSeconds {
+                return FanSpeedFault(index: fan.index, targetRPM: target, actualRPM: fan.actualRPM)
+            }
+        }
+        return nil
     }
 
     public func currentEffectivePollInterval() -> Double? {
@@ -250,6 +292,8 @@ public actor HardwarePoller {
 
         let dt: Double
         if let prev = lastTickTime {
+            // A sleep, a stalled poll or a clock jump is not continuous evidence.
+            if now <= prev || now - prev > Self.maximumSampleGap { speedMismatchSince.removeAll() }
             dt = max(0.1, min(30.0, now - prev))
         } else {
             dt = effectiveInterval ?? 2.0
@@ -289,7 +333,10 @@ public actor HardwarePoller {
         }
 
         let evaluation: ControlEvaluation?
-        var appliedTargets: [Int: Double] = lastSentTargets
+        var sensorWarning = temperatures.isEmpty ? Self.noTemperatureSensorsWarning : nil
+        let validFans = !fanBounds.isEmpty && fanBounds.allSatisfy(\.hasValidLimits)
+            && lastSentTargets.keys.allSatisfy { $0 < fanBounds.count }
+        let speedFault = validFans ? checkFanSpeeds(fanSystem.fans, now: now) : nil
 
         switch preferences.profileMode {
         case .silent:
@@ -298,7 +345,23 @@ public actor HardwarePoller {
             if hasActiveHold {
                 await releaseToAutomaticIfNeeded()
             }
-            appliedTargets = [:]
+
+        case _ where !validFans:
+            // Never renew a stale hold or derive an emergency RPM from missing limits.
+            evaluation = nil
+            speedMismatchSince.removeAll()
+            sensorWarning = sensorWarning ?? "invalidFanTelemetry"
+            if hasActiveHold {
+                await releaseToAutomaticIfNeeded()
+                sensorReader.invalidateDiscovery()
+            }
+
+        case _ where speedFault != nil:
+            evaluation = nil
+            sensorWarning = "fanSpeedMismatch"
+            var automatic = preferences
+            automatic.profileMode = .silent
+            await updatePreferences(automatic)
 
         case .balanced, .aggressiveBuild, .custom:
             let eval = engine.evaluate(ControlTickInput(readings: temperatures, load: load, fans: fanBounds, dt: dt))
@@ -307,7 +370,6 @@ public actor HardwarePoller {
             switch eval.action {
             case .releaseToAutomatic:
                 await releaseToAutomaticIfNeeded()
-                appliedTargets = [:]
 
             case .applyTargets(let targets, let shouldWrite, let isEmergency):
                 let targetsChanged = shouldWrite
@@ -320,7 +382,6 @@ public actor HardwarePoller {
                 } else if hasActiveHold {
                     await sendHeartbeatIfDue(now: now)
                 }
-                appliedTargets = targets
             }
 
         case .manual:
@@ -346,7 +407,6 @@ public actor HardwarePoller {
                     safetyDecision: safetyDecision
                 )
                 await releaseToAutomaticIfNeeded()
-                appliedTargets = [:]
             } else {
                 var targets: [Int: Double] = [:]
                 for fan in fanBounds {
@@ -375,9 +435,11 @@ public actor HardwarePoller {
                 } else if hasActiveHold {
                     await sendHeartbeatIfDue(now: now)
                 }
-                appliedTargets = targets
             }
         }
+
+        // Only the helper can confirm a target. Requested values remain in evaluation.
+        let appliedTargets = hasActiveHold && lastHelperError == nil ? lastSentTargets : [:]
 
         // Record into fixed-memory RingBuffer history
         let aggregates = evaluation?.aggregates ?? SensorAggregator.aggregate(temperatures)
@@ -403,7 +465,7 @@ public actor HardwarePoller {
             }
         }
 
-        let snapshot = MonitorSnapshot(
+        var snapshot = MonitorSnapshot(
             timestamp: now,
             temperatures: temperatures,
             fanSystem: fanSystem,
@@ -415,8 +477,9 @@ public actor HardwarePoller {
             helperState: lastHelperState,
             helperError: lastHelperError,
             effectivePollIntervalSeconds: effectiveInterval,
-            sensorWarning: temperatures.isEmpty ? Self.noTemperatureSensorsWarning : nil
+            sensorWarning: sensorWarning
         )
+        snapshot.fanSpeedFault = speedFault
         telemetryLogger?.record(snapshot: snapshot)
         return snapshot
     }
@@ -461,19 +524,30 @@ public actor HardwarePoller {
             return
         }
         guard xpcCallsAllowed(now: now) else { return }
+        let generation = controlGeneration
+        targetWriteInFlight = true
+        defer { targetWriteInFlight = false }
         do {
             let response = try await client.setFanTargets(targets)
+            guard generation == controlGeneration else {
+                if response.ok && preferences.profileMode == .silent {
+                    await releaseToAutomaticIfNeeded(bypassCircuitBreaker: true)
+                }
+                return
+            }
             recordXPCReachable()
             lastHelperState = response.state
             if response.ok {
-                hasActiveHold = true
-                lastSentTargets = response.appliedTargets.isEmpty ? targets : response.appliedTargets
+                hasActiveHold = response.state.hasActiveHold
+                lastSentTargets = response.appliedTargets
                 lastHeartbeatTime = now
-                lastHelperError = nil
+                lastHelperError = response.state.lastError
             } else {
+                lastSentTargets.removeAll()
                 lastHelperError = response.errorMessage ?? response.errorCode?.rawValue
             }
         } catch {
+            guard generation == controlGeneration else { return }
             recordXPCFailure(error, now: now)
             lastHelperError = error.description
         }
@@ -485,24 +559,30 @@ public actor HardwarePoller {
             return
         }
         guard xpcCallsAllowed(now: now) else { return }
+        let generation = controlGeneration
         do {
             let response = try await client.heartbeat()
+            guard generation == controlGeneration else { return }
             recordXPCReachable()
             lastHelperState = response.state
             if response.ok {
+                lastSentTargets = response.appliedTargets
                 lastHeartbeatTime = now
-                lastHelperError = nil
+                lastHelperError = response.state.lastError
             } else {
-                hasActiveHold = response.state.hasActiveHold
+                lastSentTargets.removeAll()
+                hasActiveHold = false
                 lastHelperError = response.errorMessage ?? response.errorCode?.rawValue
             }
         } catch {
+            guard generation == controlGeneration else { return }
             recordXPCFailure(error, now: now)
             lastHelperError = error.description
         }
     }
 
     private func releaseToAutomaticIfNeeded(bypassCircuitBreaker: Bool = false) async {
+        speedMismatchSince.removeAll()
         guard let client = commandClient else {
             hasActiveHold = false
             lastSentTargets.removeAll()

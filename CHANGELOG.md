@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Screen lock and console session changes select Silent. Unlocking, waking or relaunching leaves the selected profile on Silent until the user selects another profile.
+- Compare each fan's measured RPM with its last confirmed target. Sustained deviations select Silent and show a menu bar warning. Live view shows measured and target RPM per fan.
+
+### Fixed
+- Retry failed emergency fan commands and incomplete startup checks. Verify fan modes and `Ftst` before reporting automatic control.
+- Release stale holds on missing fan telemetry or invalid maximum RPM. Report only targets acknowledged by the helper.
+- Verify the staged local app, helper signatures and pinned helper CDHash before changing the privileged service. See the [Turkish verification report](docs/SAFETY-FIXES.tr.md).
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

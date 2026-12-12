@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import HardwareSMC
 import HardwareSensors
@@ -36,6 +37,8 @@ public final class MonitorAppState {
     }
 
     public var snapshot: MonitorSnapshot?
+    private(set) var stoppedOnLock = false
+    private(set) var speedFault: FanSpeedFault?
     public var chartHistory: ChartHistorySnapshot = ChartHistorySnapshot()
     public var preferences: MonitorPreferences {
         didSet {
@@ -45,6 +48,8 @@ public final class MonitorAppState {
             }
             let current = preferences
             Task { [weak self, poller] in
+                // Discard outdated preferences queued before a safety stop.
+                guard self?.preferences == current else { return }
                 await poller.updatePreferences(current)
                 self?.wakePollingLoop()
             }
@@ -122,10 +127,9 @@ public final class MonitorAppState {
 
     public func start() {
         guard pollingTask == nil else { return }
-        let initialPrefs = preferences
         pollingTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
-            await self.poller.updatePreferences(initialPrefs)
+            await self.poller.updatePreferences(self.preferences)
             // Proactively verify helper XPC connectivity on launch and self-heal stale registrations.
             if self.daemonService.status == .enabled {
                 let state = await self.poller.refreshHelperState()
@@ -193,19 +197,44 @@ public final class MonitorAppState {
 
     // MARK: - Profile & Helper Actions
 
+    // Also check on launch and while controlling fans, in case a lock notification
+    // was missed. The lock key is absent in a normal unlocked console session.
+    private var canControlFans: Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return session[kCGSessionOnConsoleKey] as? Bool == true
+            && session[kCGSessionLoginDoneKey] as? Bool == true
+            && session["CGSSessionScreenIsLocked"] as? Bool != true
+    }
+
+    @discardableResult
+    func checkConsoleSession() -> Bool {
+        guard preferences.profileMode != .silent, !canControlFans else { return false }
+        handleSessionLock()
+        return true
+    }
+
+    func handleSessionLock() {
+        guard preferences.profileMode != .silent else { return }
+        stoppedOnLock = true
+        // Persist the existing Silent profile, including across quit and relaunch.
+        preferences.profileMode = .silent
+    }
+
     public func selectProfile(_ mode: ProfileMode) {
         guard hasHardwareFans || mode == .silent else { return }
+        guard mode == .silent || canControlFans else {
+            handleSessionLock()
+            return
+        }
+        stoppedOnLock = false
+        speedFault = nil
         preferences.profileMode = mode
     }
 
     /// Toggles between `Silent` (macOS Auto) and `Aggressive / Build` (proactive cooling).
     public func toggleQuickProfile() {
         guard hasHardwareFans else { return }
-        if preferences.profileMode == .silent {
-            preferences.profileMode = .aggressiveBuild
-        } else {
-            preferences.profileMode = .silent
-        }
+        selectProfile(preferences.profileMode == .silent ? .aggressiveBuild : .silent)
     }
 
     public func refreshLaunchAtLoginStatus() {
@@ -239,10 +268,8 @@ public final class MonitorAppState {
     }
 
     public func setManualTarget(fanIndex: Int, rpm: Double) {
+        guard preferences.profileMode == .manual else { return }
         preferences.manualTargetsRPM[fanIndex] = rpm
-        if preferences.profileMode != .manual {
-            preferences.profileMode = .manual
-        }
     }
 
     public func registerHelper() {
@@ -375,10 +402,19 @@ public final class MonitorAppState {
 
     private func runPollingLoop() async {
         while !Task.isCancelled {
+            if checkConsoleSession() {
+                await poller.updatePreferences(preferences)
+            }
             let interval = await poller.currentEffectivePollInterval()
 
             if let interval {
                 let latest = await poller.pollOnce()
+                // Persist the safety stop even when the popover is closed.
+                if let fault = latest.fanSpeedFault {
+                    speedFault = fault
+                    stoppedOnLock = false
+                    preferences.profileMode = .silent
+                }
                 let history: ChartHistorySnapshot? = isUIVisible
                     ? await poller.chartHistorySnapshot()
                     : nil
@@ -399,7 +435,8 @@ public final class MonitorAppState {
                         fanRPM: primaryFan?.actualRPM,
                         fanMinRPM: primaryFan?.minRPM ?? 1000.0,
                         fanMaxRPM: primaryFan?.maxRPM ?? 4900.0,
-                        options: preferences.menuBarDisplay
+                        options: preferences.menuBarDisplay,
+                        hasFanFault: speedFault != nil
                     )
                 )
 
@@ -433,7 +470,8 @@ public final class MonitorAppState {
                         fanRPM: nil,
                         fanMinRPM: 1000.0,
                         fanMaxRPM: 4900.0,
-                        options: preferences.menuBarDisplay
+                        options: preferences.menuBarDisplay,
+                        hasFanFault: speedFault != nil
                     )
                 )
                 if let cleared = menuBarFormatter.nextTitleIfChanged(

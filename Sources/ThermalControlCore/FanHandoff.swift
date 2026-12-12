@@ -25,6 +25,10 @@ public struct FanHardwareCapabilities: Sendable, Equatable {
             self.maxRPM = maxRPM
         }
 
+        package var hasValidLimits: Bool {
+            minRPM.isFinite && maxRPM.isFinite && minRPM >= 0 && maxRPM > 0 && maxRPM >= minRPM
+        }
+
         public func clamp(_ rpm: Double) -> Double {
             let lower = min(minRPM, maxRPM)
             let upper = max(minRPM, maxRPM)
@@ -184,6 +188,7 @@ public final class FanHandoff: Sendable {
 
     private struct State: Sendable {
         var capabilities: FanHardwareCapabilities?
+        var requiresFtstVerification = false
         var manualFans: Set<Int> = []
         var appliedTargets: [Int: Double] = [:]
         var releasePending: Bool = false
@@ -228,15 +233,12 @@ public final class FanHandoff: Sendable {
             return cached
         }
 
-        let fanCount: Int
-        do {
-            fanCount = Int(try client.readUInt(key: "FNum", bypassInventory: true))
-        } catch {
+        // The write allowlist only supports single-digit fan IDs.
+        guard let count = try? client.readUInt(key: "FNum", bypassInventory: true),
+              (1...10).contains(count) else {
             throw .noFansDetected
         }
-        guard fanCount > 0 else {
-            throw .noFansDetected
-        }
+        let fanCount = Int(count)
 
         let proto: FanControlProtocol
         if (try? client.readUInt(key: "F0md", bypassInventory: true)) != nil {
@@ -250,19 +252,24 @@ public final class FanHandoff: Sendable {
         }
 
         let hasFtst: Bool
-        if let ftstKey = SMCKey("Ftst"),
-           let info = try? client.keyInfo(for: ftstKey, bypassInventory: true),
-           info.dataSize > 0 {
+        do {
+            let info = try client.keyInfo(for: SMCKey("Ftst")!, bypassInventory: true)
+            guard info.dataSize > 0 else { throw SMCError.codecError("Empty Ftst") }
             hasFtst = true
-        } else {
-            hasFtst = false
+        } catch SMCError.keyNotFound {
+            // A key that disappeared during a pending release still needs verification.
+            hasFtst = state.withLock { $0.requiresFtstVerification }
+        } catch {
+            // A transient error must not silently disable Ftst verification.
+            throw .unsupportedControlProtocol
         }
 
         var bounds: [FanHardwareCapabilities.FanBounds] = []
         bounds.reserveCapacity(fanCount)
         for idx in 0..<fanCount {
             let minRPM = (try? client.readDouble(key: "F\(idx)Mn", bypassInventory: true)) ?? 0.0
-            let maxRPM = (try? client.readDouble(key: "F\(idx)Mx", bypassInventory: true)) ?? max(minRPM, 6000.0)
+            // Mode discovery must still work for release when RPM telemetry is unavailable.
+            let maxRPM = (try? client.readDouble(key: "F\(idx)Mx", bypassInventory: true)) ?? 0.0
             bounds.append(FanHardwareCapabilities.FanBounds(index: idx, minRPM: minRPM, maxRPM: maxRPM))
         }
 
@@ -271,7 +278,10 @@ public final class FanHandoff: Sendable {
             hasFtst: hasFtst,
             fans: bounds
         )
-        state.withLock { $0.capabilities = caps }
+        state.withLock {
+            $0.requiresFtstVerification = hasFtst
+            $0.capabilities = bounds.allSatisfy(\.hasValidLimits) ? caps : nil
+        }
         return caps
     }
 
@@ -295,6 +305,10 @@ public final class FanHandoff: Sendable {
         for (fanIndex, requestedRPM) in targets {
             guard fanIndex >= 0 && fanIndex < caps.fanCount else {
                 throw .invalidFanIndex(fanIndex)
+            }
+            guard caps.fans[fanIndex].hasValidLimits else {
+                if !activeManualFans.isEmpty { _ = release() }
+                throw .targetWriteFailed(fan: fanIndex, error: .codecError("Invalid fan RPM limits"))
             }
             clampedTargets[fanIndex] = caps.fans[fanIndex].clamp(requestedRPM)
         }
@@ -419,13 +433,14 @@ public final class FanHandoff: Sendable {
     /// - Sets `isReleasePending = true` if any fan fails verification so watchdog ticks can retry.
     @discardableResult
     public func release() -> FanReleaseResult {
-        guard let caps = try? detectCapabilities() else {
-            state.withLock { s in
-                s.manualFans.removeAll()
-                s.appliedTargets.removeAll()
-                s.releasePending = false
+        guard let caps = try? detectCapabilities(),
+              activeManualFans.allSatisfy({ $0 < caps.fanCount }) else {
+            // An unreadable controller cannot confirm a handoff. Keep the last known
+            // fan IDs so the watchdog can finish it after a wake or transient failure.
+            return state.withLock { s in
+                s.releasePending = true
+                return .pendingRetry(stuckFans: s.manualFans.sorted())
             }
-            return .released
         }
 
         let allFans = Array(0..<caps.fanCount)
@@ -449,13 +464,19 @@ public final class FanHandoff: Sendable {
         // 3. Fresh readback verification (critical for M4 where F0Md=0 fails while Ftst=1
         //    and transitions to mode 0 or 3 only after Ftst=0). The transition lags the
         //    Ftst write, so keep re-reading for `releaseVerifySeconds` before calling a fan stuck.
-        var stuckFans = allFans.filter { !isFanReleased(index: $0, caps: caps) }
+        func unverifiedFans() -> [Int] {
+            if caps.hasFtst, (try? client.readUInt(key: "Ftst", bypassInventory: true)) != 0 {
+                return allFans
+            }
+            return allFans.filter { !isFanReleased(index: $0, caps: caps) }
+        }
+        var stuckFans = unverifiedFans()
         var remainingVerify = timing.releaseVerifySeconds
         while !stuckFans.isEmpty && remainingVerify > 0 {
             let slice = min(timing.pollIntervalSeconds, remainingVerify)
             clock.sleep(seconds: slice)
             remainingVerify -= slice
-            stuckFans = stuckFans.filter { !isFanReleased(index: $0, caps: caps) }
+            stuckFans = unverifiedFans()
         }
 
         if stuckFans.isEmpty {
@@ -478,6 +499,8 @@ public final class FanHandoff: Sendable {
     @discardableResult
     public func retryPendingReleaseIfNeeded() -> FanReleaseResult? {
         guard isReleasePending else { return nil }
+        client.invalidateCaches()
+        invalidateCapabilities()
         return release()
     }
 

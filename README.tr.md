@@ -64,13 +64,13 @@ Apple Silicon Mac'ler sessizliği önceliklendirdiği için ağır derleme veya 
 
 ## Güvenlik ve Fail-Safe Mimarisi
 
-Bir hata veya çökme durumunda Mac'inizin fanları asla kilitli kalmaz:
+FanPulse, hata sonrasında kontrolü macOS’a devretmeyi dener. Donanım yanıt vermediğinde geçiş doğrulanamayabilir. [Düzeltmeler ve test sonuçları](docs/SAFETY-FIXES.tr.md)
 
 | Katman | Koruma |
 | :--- | :--- |
 | **SMC Yazma İzin Listesi** | `SMCClient` yalnızca `Ftst`, `FS! `, `F[0-9]Md`, `F[0-9]md` ve `F[0-9]Tg` anahtarlarına yazmaya izin verir. |
 | **Çift Yönlü XPC Pinning** | `CodeSigningPolicy` Developer ID Team ID veya sıkı 40-hex `cdhash` eşleşmesi zorunlu kılar (fail-closed). |
-| **Heartbeat Watchdog** | Menü çubuğu uygulaması çökerse veya 15 sn yanıt vermezse helper fanları anında macOS Auto'ya devreder. |
+| **Heartbeat Watchdog** | Servis, 15 saniyelik zaman aşımını 5 saniyede bir kontrol eder. Acil soğutma ve devam eden devralma dışında süresi dolan oturumu kapatır ve otomatik moda dönüşü doğrulamayı dener. |
 | **Root `ThermalFloor`** | Çip sıcaklığı ≥ 95 °C olduğunda bağımsız root döngüsü fanı %100'e çeker (`< 90 °C`'de serbest bırakır, 3 sensör hatasında Auto'ya düşer). |
 | **Uyku / Sinyaller** | `WillSleep`, `SIGTERM` ve `SIGINT` anında aktif devralmayı kesip kontrolü macOS'a geri verir. |
 

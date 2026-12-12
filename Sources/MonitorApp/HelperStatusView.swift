@@ -92,13 +92,24 @@ public struct HelperStatusView: View {
                     HStack {
                         Text("Helper PID: \(state.helperPID)")
                         Spacer()
-                        Text(state.hasActiveHold ? strings.helperActiveHold(ownerPID: state.ownerPID) : strings.helperAutoNoHold)
+                        if state.releasePending {
+                            Text(strings.helperReleasePending).foregroundStyle(.orange)
+                        } else if state.hasActiveHold {
+                            Text(strings.helperActiveHold(ownerPID: state.ownerPID))
+                        } else if !state.thermalFloorActive {
+                            Text(strings.helperAutoNoHold)
+                        }
                     }
                     HStack {
                         Text("Root ThermalFloor:")
                         Spacer()
-                        Text(state.thermalFloorActive ? strings.helperThermalFloorEmergency : strings.helperThermalFloorReady)
-                            .foregroundStyle(state.thermalFloorActive ? .red : .green)
+                        if state.thermalFloorActive {
+                            Text(strings.helperThermalFloorEmergency).foregroundStyle(.red)
+                        } else if state.releasePending || state.lastError != nil || helperError != nil {
+                            Text(strings.helperCheckRequired).foregroundStyle(.orange)
+                        } else {
+                            Text(strings.helperThermalFloorReady).foregroundStyle(.green)
+                        }
                     }
                 }
                 .font(.caption2.monospacedDigit())
@@ -106,7 +117,7 @@ public struct HelperStatusView: View {
                 .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
 
-            if let err = helperError {
+            if let err = helperError ?? helperState?.lastError {
                 Text(err)
                     .font(.caption2)
                     .foregroundStyle(.orange)
