@@ -48,7 +48,7 @@ Apple Silicon Macs prioritize acoustics and often keep fans near idle (`~1000 RP
 
 ## Key Features
 
-- **Processes** shows the five busiest apps every five seconds, with CPU as a share of total capacity, summed resident memory and the busiest PID per group.
+- **Processes** shows the five busiest apps owned by your account every five seconds, with CPU as a share of total capacity, summed resident memory and the busiest PID per group.
   - Sampling continues while the screen is locked and FanPulse is running. Each continuous period at or above 80 °C contributes one peak. Only the latest 20 peaks, timestamps, app names and CPU shares are saved locally in `~/Library/Logs/FanPulse/Activity/peaks.json`. Sampling never reads arguments or environment variables.
   - Expand a peak to view concurrent CPU usage. Short processes can end between samples and CPU usage alone cannot establish what caused a temperature spike.
 - **5 One-Click Profiles**:

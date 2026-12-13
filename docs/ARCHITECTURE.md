@@ -174,7 +174,7 @@ stateDiagram-v2
   - Prizde (AC): **2.0 sn** (kullanıcı ayarlı `1–10 sn`).
   - `HardwarePoller` Silent profilinde tarama aralığını bataryada ve göstergeler gizliyken de en fazla 2 saniye olarak ayarlar. Diğer aktif profillerde üst sınır 5 saniyedir. Silent modunda pencere kapalıyken ve kontrol macOS’tayken yalnızca CPU/GPU sıcaklıkları ve fan verileri okunur.
 - **UI Çizim İzolasyonu (`WhileVisibleModifier`):** Popover veya ayar penceresi kapalı/gizliyken (`NSWindow.didChangeOcclusionStateNotification`) SwiftUI state/grafik güncellemeleri tamamen susturulur; yalnızca menü çubuğu metni değer değiştiğinde güncellenir.
-- **Sıfır Gereksiz İşlem Taraması:** `KERN_PROC_ALL` / süreç CPU taraması arka planda **hiç çalışmaz**; yalnızca kullanıcı "Sıcaklık / Süreç" görünümünü açarsa devreye girer.
+- **İşlem geçmişi** her beş saniyede yalnızca uygulamanın çalıştığı hesaba ait işlemleri örnekler. İşlem sahibi doğrulanamazsa kayıt atlanır. Ekran kilitliyken de ölçüm sürer.
 - **Sabit Bellekli Geçmiş (`RingBuffer`):** Sensör başına sabit kapasiteli dairesel tampon (ör. 512 örnek × maks 32 sensör ≈ **< 0.5 MB**). Aylarca açık kalsa bile bellek sızıntısı/büyümesi olmaz; gömülü veritabanı (LevelDB/SQLite) kullanılmaz.
 - **Hedef Kaynak Bütçesi (Apple M4 `Mac16,10`):**
   - Boşta (menü çubuğu simgesi açık, popover kapalı): **< %0.3 CPU**, **< 25 MB RAM** (App) + **< 5 MB RAM** (Helper, yalnızca manuel/eğri modda aktif).

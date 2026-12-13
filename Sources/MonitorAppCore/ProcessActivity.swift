@@ -70,17 +70,32 @@ package struct ProcessActivity: Sendable {
         return label
     }
 
-    package mutating func sample() -> [AppLoad] {
-        let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return [] }
-        var ids = [Int32](repeating: 0, count: Int(count) + 64)
-        let size = Int32(ids.count * MemoryLayout<Int32>.stride)
-        let copied = proc_listallpids(&ids, size)
+    static func currentUserPIDs() -> ArraySlice<pid_t> {
+        // proc_listpids returns byte counts. Never fall back to an all-user scan.
+        let uid = getuid()
+        let stride = MemoryLayout<pid_t>.stride
+        let bytes = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
+        guard bytes > 0 else { return [] }
+        var ids = [pid_t](repeating: 0, count: Int(bytes) / stride + 64)
+        let size = Int32(ids.count * stride)
+        let copied = proc_listpids(UInt32(PROC_UID_ONLY), uid, &ids, size)
         guard copied > 0 else { return [] }
+        return ids.prefix(Int(copied) / stride)
+    }
 
+    // A PID may have changed owner between enumeration and reading its executable.
+    static func belongsToCurrentUser(_ pid: pid_t) -> Bool {
+        var info = proc_bsdshortinfo()
+        let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size else { return false }
+        let uid = getuid()
+        return info.pbsi_uid == uid && info.pbsi_ruid == uid
+    }
+
+    package mutating func sample() -> [AppLoad] {
         var path = [CChar](repeating: 0, count: 4096)
         var counters: [Int32: Counter] = [:]
-        for pid in ids.prefix(Int(copied)) where pid > 0 {
+        for pid in Self.currentUserPIDs() where pid > 0 {
             var usage = rusage_info_v0()
             let result = withUnsafeMutablePointer(to: &usage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
@@ -98,6 +113,7 @@ package struct ProcessActivity: Sendable {
                       let label = Self.label(for: value) else { continue }
                 name = label
             }
+            guard Self.belongsToCurrentUser(pid) else { continue }
             counters[pid] = Counter(name: name, start: start, ticks: usage.ri_user_time + usage.ri_system_time,
                                     bytes: usage.ri_resident_size)
         }

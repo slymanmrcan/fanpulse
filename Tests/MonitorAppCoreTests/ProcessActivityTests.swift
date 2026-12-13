@@ -8,6 +8,18 @@ import Testing
 struct ProcessActivityTests {
     typealias Counter = ProcessActivity.Counter
 
+    @Test("The process list includes this process and excludes system launchd for a normal user")
+    func userOnlyProcesses() {
+        let ids = ProcessActivity.currentUserPIDs()
+        #expect(ids.contains(getpid()))
+        #expect(ProcessActivity.belongsToCurrentUser(getpid()))
+        #expect(!ProcessActivity.belongsToCurrentUser(-1))
+        if getuid() != 0 {
+            #expect(!ids.contains(1))
+            #expect(!ProcessActivity.belongsToCurrentUser(1))
+        }
+    }
+
     @Test("Only executable basenames and outer bundle names enter the list")
     func labels() {
         #expect(ProcessActivity.label(for: "/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper") == "Browser")

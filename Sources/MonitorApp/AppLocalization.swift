@@ -51,7 +51,7 @@ public struct AppStrings: Sendable {
         }
     }
 
-    var cpuLeaders: String { t("Top CPU users", "En çok CPU kullananlar") }
+    var cpuLeaders: String { t("Top CPU users in your account", "Hesabında en çok CPU kullananlar") }
     var appColumn: String { t("Application", "Uygulama") }
     var processNote: String {
         t("CPU is a share of the whole Mac. PID identifies the busiest process in each group.",
