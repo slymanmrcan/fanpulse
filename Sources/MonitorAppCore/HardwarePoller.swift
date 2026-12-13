@@ -364,6 +364,11 @@ public actor HardwarePoller {
             isPopoverVisible: isPopoverVisible
         )
         let temperatures = readTemperaturesWithRecovery(lightweight: useLightweightRead, now: now)
+        // The process sampler can drain this window at any await, including a slow XPC write.
+        let aggregates = SensorAggregator.aggregate(temperatures)
+        if let primary = aggregates.primaryDie, primary > (processPeak?.1 ?? 0) {
+            processPeak = (Date(timeIntervalSinceReferenceDate: now), primary)
+        }
         var fanSystem = (try? sensorReader.readFanSystem()) ?? FanSystemSnapshot(fans: [], hasFtst: false, ftstValue: nil)
         let load = loadSampler.sample()
 
@@ -454,7 +459,6 @@ public actor HardwarePoller {
             }
 
         case .manual:
-            let aggregates = SensorAggregator.aggregate(temperatures)
             let safetyDecision = safetyPolicy.evaluate(aggregates: aggregates)
             let isEmergency: Bool
             if case .emergencyMax = safetyDecision {
@@ -511,11 +515,7 @@ public actor HardwarePoller {
         let appliedTargets = hasActiveHold && lastHelperError == nil ? lastSentTargets : [:]
 
         // Record into fixed-memory RingBuffer history
-        let aggregates = evaluation?.aggregates ?? SensorAggregator.aggregate(temperatures)
         if let primary = aggregates.primaryDie {
-            if primary > (processPeak?.1 ?? 0) {
-                processPeak = (Date(timeIntervalSinceReferenceDate: now), primary)
-            }
             history.record(seriesID: HistorySeriesID.primaryDieCelsius, value: primary, timestamp: now)
         }
         if let cpu = aggregates.cpu {

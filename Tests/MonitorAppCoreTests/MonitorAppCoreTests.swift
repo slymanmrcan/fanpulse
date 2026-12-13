@@ -260,6 +260,28 @@ private func timedPoll(_ poller: HardwarePoller, now: TimeInterval) async -> (Mo
 
 @Suite("MonitorAppCore Tests")
 struct MonitorAppCoreTests {
+    @Test("An outstanding helper reply cannot move a peak into the next process sample")
+    func peakBeforeHelperReply() async {
+        let transport = makeMockM4Transport(cpuTemp: 86)
+        let spy = SpyFanCommandClient()
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+        let poller = HardwarePoller(sensorReader: reader, commandClient: spy)
+        let earlier = Mutex<Double?>(nil)
+        spy.beforeTargetReply.withLock { callback in
+            callback = { [weak poller] in
+                transport.setDouble(key: "Tp01", type: .flt, value: 65)
+                transport.setDouble(key: "Tg05", type: .flt, value: 61)
+                let peak = await poller?.takeProcessPeak()
+                earlier.withLock { $0 = peak?.1 }
+            }
+        }
+        _ = await poller.pollOnce(now: 10)
+        let first = earlier.withLock { $0 }
+        let next = await poller.takeProcessPeak()
+        #expect(first == 86)
+        #expect(next?.1 == 65)
+    }
+
     @Test("Wake requires a new command even if hardware still reports the last manual mode")
     func freshTargetsAfterWake() async {
         let spy = SpyFanCommandClient()
