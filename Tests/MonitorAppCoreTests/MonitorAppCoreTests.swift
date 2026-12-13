@@ -271,13 +271,13 @@ struct MonitorAppCoreTests {
             callback = { [weak poller] in
                 transport.setDouble(key: "Tp01", type: .flt, value: 65)
                 transport.setDouble(key: "Tg05", type: .flt, value: 61)
-                let peak = await poller?.takeProcessPeak()
+                let peak = await poller?.takeProcessSamples().first
                 earlier.withLock { $0 = peak?.1 }
             }
         }
         _ = await poller.pollOnce(now: 10)
         let first = earlier.withLock { $0 }
-        let next = await poller.takeProcessPeak()
+        let next = await poller.takeProcessSamples().first
         #expect(first == 86)
         #expect(next?.1 == 65)
     }

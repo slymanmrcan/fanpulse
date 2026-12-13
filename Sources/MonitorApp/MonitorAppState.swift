@@ -158,8 +158,8 @@ public final class MonitorAppState {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 let loads = activity.sample()
-                let peak = await poller.takeProcessPeak()
-                activity.observe(peak, loads: loads)
+                let samples = await poller.takeProcessSamples()
+                activity.observe(samples, loads: loads)
                 await self?.publishProcesses(loads, events: activity.events, saveFailed: activity.saveFailed)
             }
         }

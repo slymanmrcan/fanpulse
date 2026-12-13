@@ -65,13 +65,13 @@ struct ProcessActivityTests {
         var activity = ProcessActivity()
         let date = Date()
         let loads = [AppLoad(name: "Browser", pid: 9, cpu: 6, bytes: 1)]
-        activity.observe((date, 79.9), loads: loads)
+        activity.observe([(date, 79.9)], loads: loads)
         #expect(activity.events.isEmpty)
-        activity.observe((date, 80), loads: [])
+        activity.observe([(date, 80)], loads: [])
         #expect(activity.events.count == 1)
-        activity.observe((date.addingTimeInterval(5), 84), loads: loads)
-        activity.observe(nil, loads: [])
-        activity.observe((date.addingTimeInterval(10), 81), loads: [])
+        activity.observe([(date.addingTimeInterval(5), 84)], loads: loads)
+        activity.observe([], loads: [])
+        activity.observe([(date.addingTimeInterval(10), 81)], loads: [])
         #expect(activity.events == [TemperatureEvent(date: date.addingTimeInterval(5), celsius: 84, loads: loads)])
     }
 
@@ -83,8 +83,8 @@ struct ProcessActivityTests {
         var monitor = ProcessActivity(file: file)
         let rows = (1...7).map { AppLoad(name: "App\($0)", pid: 99, cpu: 3, bytes: 789) }
         for i in 0..<25 {
-            monitor.observe((Date(), 65), loads: rows)
-            monitor.observe((Date(timeIntervalSince1970: Double(i)), 80), loads: rows)
+            monitor.observe([(Date(), 65)], loads: rows)
+            monitor.observe([(Date(timeIntervalSince1970: Double(i)), 80)], loads: rows)
         }
         #expect(!monitor.saveFailed)
         let restored = ProcessActivity(file: file)
@@ -101,6 +101,27 @@ struct ProcessActivityTests {
         }
     }
 
+    @Test("A dip below 80 separates peaks even inside the same CPU window",
+          arguments: [true, false])
+    func separatedPeaks(splitWindow: Bool) async {
+        let transport = InMemorySMCTransport()
+        let poller = HardwarePoller(sensorReader: HardwareSensorReader(smc: SMCClient(transport: transport)))
+        var activity = ProcessActivity()
+        let first = [AppLoad(name: "First", pid: 7, cpu: 10, bytes: 0)]
+        let second = [AppLoad(name: "Second", pid: 8, cpu: 15, bytes: 0)]
+        for (index, temp) in [86.0, 72, 83, 82].enumerated() {
+            transport.setDouble(key: "Tp01", type: .flt, value: temp)
+            _ = await poller.pollOnce(now: 10 + Double(index))
+            if splitWindow && index == 1 {
+                activity.observe(await poller.takeProcessSamples(), loads: first)
+            }
+        }
+        activity.observe(await poller.takeProcessSamples(), loads: second)
+        #expect(activity.events.map { $0.celsius } == [83, 86])
+        #expect(activity.events.first?.apps.first?.name == "Second")
+        #expect(activity.events.last?.apps.first?.name == (splitWindow ? "First" : "Second"))
+    }
+
     @Test("A short temperature peak survives until the process window closes")
     func shortPeak() async {
         let transport = InMemorySMCTransport()
@@ -109,10 +130,10 @@ struct ProcessActivityTests {
         _ = await poller.pollOnce(now: 10)
         transport.setDouble(key: "Tp01", type: .flt, value: 52)
         _ = await poller.pollOnce(now: 12)
-        let peak = await poller.takeProcessPeak()
-        #expect(peak?.0 == Date(timeIntervalSinceReferenceDate: 10))
-        #expect(peak?.1 == 82)
-        #expect(await poller.takeProcessPeak()?.1 == 52)
+        let samples = await poller.takeProcessSamples()
+        #expect(samples.first?.0 == Date(timeIntervalSinceReferenceDate: 10))
+        #expect(samples.map { $0.1 } == [82, 52])
+        #expect(await poller.takeProcessSamples().first?.1 == 52)
         #expect(transport.writeLog.isEmpty)
     }
 }

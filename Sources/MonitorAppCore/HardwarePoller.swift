@@ -164,7 +164,8 @@ public actor HardwarePoller {
     private static let maximumSampleGap = 1.5 * HelperXPCConstants.defaultHeartbeatIntervalSeconds
     private var lastHeartbeatTime: TimeInterval?
     private var lastTickTime: TimeInterval?
-    private var processPeak: (Date, Double)?
+    // Normally 1–5 readings per CPU sample. Bound memory even if the sampler stalls.
+    private var processSamples = RingBuffer<(Date, Double)>(capacity: 64)
     private var lastHelperState: HelperStateSnapshot?
     private var lastHelperError: String?
     private var consecutiveEmptyTemperatureTicks: Int = 0
@@ -220,7 +221,7 @@ public actor HardwarePoller {
         lastSentTargets.removeAll()
         lastHeartbeatTime = nil
         checkSilentHandoff = true
-        processPeak = nil
+        processSamples.removeAll()
         speedMismatchSince.removeAll()
         sensorReader.invalidateDiscovery()
         consecutiveEmptyTemperatureTicks = 0
@@ -228,14 +229,16 @@ public actor HardwarePoller {
         lastTickTime = nil
     }
 
-    // Keep even short peaks between process samples. A gap between ticks gets a
-    // die-only read without fan commands.
-    package func takeProcessPeak() -> (Date, Double)? {
-        defer { processPeak = nil }
-        if let processPeak { return processPeak }
+    // Preserve cooling transitions between peaks. Fall back to a die-only read if
+    // the control loop had no readings during this CPU window.
+    package func takeProcessSamples() -> [(Date, Double)] {
+        if !processSamples.isEmpty {
+            defer { processSamples.removeAll() }
+            return processSamples.orderedElements()
+        }
         guard let readings = try? sensorReader.readTemperatures(lightweight: true),
-              let die = SensorAggregator.aggregate(readings).primaryDie else { return nil }
-        return (Date(), die)
+              let die = SensorAggregator.aggregate(readings).primaryDie else { return [] }
+        return [(Date(), die)]
     }
 
     /// Reads temperatures, and self-heals when reads keep coming back empty (e.g. a key discovery
@@ -366,8 +369,8 @@ public actor HardwarePoller {
         let temperatures = readTemperaturesWithRecovery(lightweight: useLightweightRead, now: now)
         // The process sampler can drain this window at any await, including a slow XPC write.
         let aggregates = SensorAggregator.aggregate(temperatures)
-        if let primary = aggregates.primaryDie, primary > (processPeak?.1 ?? 0) {
-            processPeak = (Date(timeIntervalSinceReferenceDate: now), primary)
+        if let primary = aggregates.primaryDie {
+            processSamples.append((Date(timeIntervalSinceReferenceDate: now), primary))
         }
         var fanSystem = (try? sensorReader.readFanSystem()) ?? FanSystemSnapshot(fans: [], hasFtst: false, ftstValue: nil)
         let load = loadSampler.sample()

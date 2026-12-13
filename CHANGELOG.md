@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compare each fan's measured RPM with its last confirmed target. Sustained deviations select Silent and show a menu bar warning. Live view shows measured and target RPM per fan.
 
 ### Fixed
+- Keep legacy Silent preferences under macOS control until the user explicitly selects a profile. Discard client targets on sleep and resume only emergency cooling until a new command arrives.
+- Check battery and storage temperatures in background Silent mode. Show high temperature alerts even when fan telemetry is absent or invalid.
+- Limit new process samples to the current account. Preserve separate heat events in a single CPU sample and record temperatures before waiting for helper replies.
 - Silent ramps from 70 °C to maximum at 85 °C and returns control to macOS below 67 °C. It verifies fan modes, retries an interrupted handoff and warns about unconfirmed cooling.
 - Retry failed emergency fan commands and incomplete startup checks. Verify fan modes and `Ftst` before reporting automatic control.
 - Release stale holds on missing fan telemetry or invalid maximum RPM. Report only targets acknowledged by the helper.

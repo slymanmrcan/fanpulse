@@ -151,18 +151,21 @@ package struct ProcessActivity: Sendable {
         }.prefix(5))
     }
 
-    // A sustained hot interval contributes one event, updated only at a new peak.
-    package mutating func observe(_ peak: (Date, Double)?, loads: [AppLoad]) {
-        guard let (date, celsius) = peak, celsius.isFinite else { return }
-        guard celsius >= 80 else { hot = false; return }
-        if hot, let first = events.first {
-            guard celsius > first.celsius else { return }
-            events.removeFirst()
+    // Process readings in order, writing history at most once per CPU window.
+    package mutating func observe(_ samples: [(Date, Double)], loads: [AppLoad]) {
+        var changed = false
+        for (date, celsius) in samples where celsius.isFinite {
+            guard celsius >= 80 else { hot = false; continue }
+            if hot, let first = events.first {
+                guard celsius > first.celsius else { continue }
+                events.removeFirst()
+            }
+            hot = true
+            events.insert(TemperatureEvent(date: date, celsius: celsius, loads: loads), at: 0)
+            if events.count > 20 { events.removeLast() }
+            changed = true
         }
-        hot = true
-        events.insert(TemperatureEvent(date: date, celsius: celsius, loads: loads), at: 0)
-        if events.count > 20 { events.removeLast() }
-        guard let file else { return }
+        guard changed, let file else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true,
