@@ -37,7 +37,7 @@ public struct ThermalProfileConfig: Sendable, Equatable {
 }
 
 /// Built-in and custom thermal profiles:
-/// - `silent`: 100% macOS automatic fan control.
+/// - `silent`: macOS Auto at idle, gradual cooling from 70 °C, maximum at 85 °C.
 /// - `balanced`: mild proactive cooling, ramps at 62 °C, 100% at 90 °C.
 /// - `aggressiveBuild`: load-aware proactive cooling (>55% load for 4s → 35–50% floor, 55 °C start, ~75% at 75 °C, 100% at 84 °C, 15s post-load cooldown).
 /// - `custom`: user-defined curve, load feedforward, and stabilizer parameters.
@@ -47,21 +47,27 @@ public enum ThermalProfile: Sendable, Equatable {
     case aggressiveBuild
     case custom(ThermalProfileConfig)
 
+    static let silentStartCelsius = 70.0
+    static let silentReleaseCelsius = 67.0
+
     public var config: ThermalProfileConfig {
         switch self {
         case .silent:
             return ThermalProfileConfig(
                 name: "Silent",
-                isAutomaticOnly: true,
                 curve: FanCurve(points: [
-                    CurvePoint(celsius: 50, speedFraction: 0.0),
-                    CurvePoint(celsius: 95, speedFraction: 1.0),
+                    CurvePoint(celsius: Self.silentStartCelsius, speedFraction: 0.15),
+                    CurvePoint(celsius: 85, speedFraction: 1.0),
                 ], interpolation: .linear),
-                smootherRiseTau: 1.5,
-                smootherFallTau: 20.0,
+                smootherRiseTau: 0,
+                smootherFallTau: 4,
                 loadFeedforward: .disabled,
                 rateBoost: .disabled,
-                stabilizer: FanTargetStabilizer.Config()
+                stabilizer: FanTargetStabilizer.Config(
+                    fallCooldownSeconds: 3,
+                    riseSlewRateRPMPerSec: 4000,
+                    fallSlewRateRPMPerSec: 450
+                )
             )
 
         case .balanced:

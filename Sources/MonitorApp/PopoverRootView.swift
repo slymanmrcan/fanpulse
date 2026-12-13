@@ -36,8 +36,7 @@ public struct PopoverRootView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if (state.stoppedOnLock || state.speedFault != nil),
-               state.snapshot?.helperState?.releasePending == true || state.snapshot?.helperError != nil {
+            if !state.hasHardwareFans, state.snapshot?.silentHandoffWarning == true {
                 Text(state.strings.helperReleasePending)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.orange)
@@ -136,8 +135,8 @@ public struct PopoverRootView: View {
                         .frame(width: 8, height: 8)
                     Text(tempText)
                         .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
-                    if let eval = snap?.evaluation, case .emergencyMax = eval.safetyDecision {
-                        Text(state.strings.emergencyMaxBadge)
+                    if let snap, snap.thermalWarning {
+                        Text(snap.appliedTargetsRPM.isEmpty ? state.strings.thermalWarningBadge : state.strings.emergencyMaxBadge)
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -245,10 +244,30 @@ public struct PopoverRootView: View {
                     }
                 }
             }
-            Text(state.strings.profileDescription(state.preferences.profileMode))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            Group {
+                if state.preferences.profileMode == .silent, let snap = state.snapshot, snap.profileMode == .silent {
+                    if state.preferences.automaticOnly {
+                        Text(state.strings.fanControlStopped).foregroundStyle(.orange)
+                    } else if snap.silentCoolingRequested {
+                        if snap.appliedTargetsRPM.isEmpty {
+                            Text(state.strings.silentCoolingUnavailable).foregroundStyle(.orange)
+                        } else {
+                            Text(state.strings.profileDescription(.silent))
+                        }
+                    } else if snap.automaticControlConfirmed {
+                        Text(state.strings.automaticConfirmed)
+                    } else if snap.helperState?.thermalFloorActive == true && snap.helperError == nil {
+                        Text(state.strings.coolingBeforeRelease).foregroundStyle(.orange)
+                    } else {
+                        Text(state.strings.retryAutomatic).foregroundStyle(.orange)
+                    }
+                } else {
+                    Text(state.strings.profileDescription(state.preferences.profileMode))
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
     }
 

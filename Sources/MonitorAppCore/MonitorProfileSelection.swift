@@ -29,7 +29,7 @@ public enum ProfileMode: String, Sendable, CaseIterable, Equatable, Codable, Ide
     public var shortDescription: String {
         switch self {
         case .silent:
-            return "100% macOS automatic fan control (F*Md=0)"
+            return "macOS Auto at idle, 70°C ramp, 85°C maximum"
         case .balanced:
             return "Mildly proactive, 62°C ramp, 90°C 100%"
         case .aggressiveBuild:
@@ -41,9 +41,8 @@ public enum ProfileMode: String, Sendable, CaseIterable, Equatable, Codable, Ide
         }
     }
 
-    public var isAutomaticOnly: Bool {
-        self == .silent
-    }
+    /// All selectable profiles can request cooling. A safety stop is independent of the profile.
+    public var isAutomaticOnly: Bool { false }
 }
 
 /// Serializable user settings for custom curve, load feedforward, manual RPM, and polling.
@@ -148,6 +147,9 @@ public struct MonitorPreferences: Sendable, Equatable, Codable {
     public var menuBarDisplay: MenuBarDisplayOptions
     public var pollingPolicy: PollingIntervalPolicy
     public var globalHotkeyEnabled: Bool
+    // Persist a fan fault until explicit profile selection. Screen lock sets
+    // this only on the transient copy passed to the poller.
+    package var automaticOnly = false
 
     public init(
         profileMode: ProfileMode = .silent,
@@ -172,6 +174,7 @@ public struct MonitorPreferences: Sendable, Equatable, Codable {
         case menuBarDisplay
         case pollingPolicy
         case globalHotkeyEnabled
+        case automaticOnly
     }
 
     public init(from decoder: any Decoder) throws {
@@ -182,9 +185,13 @@ public struct MonitorPreferences: Sendable, Equatable, Codable {
         self.menuBarDisplay = try container.decodeIfPresent(MenuBarDisplayOptions.self, forKey: .menuBarDisplay) ?? MenuBarDisplayOptions()
         self.pollingPolicy = try container.decodeIfPresent(PollingIntervalPolicy.self, forKey: .pollingPolicy) ?? PollingIntervalPolicy()
         self.globalHotkeyEnabled = try container.decodeIfPresent(Bool.self, forKey: .globalHotkeyEnabled) ?? true
+        self.automaticOnly = try container.decodeIfPresent(Bool.self, forKey: .automaticOnly) ?? false
     }
 
     public func resolvedThermalProfile() -> ThermalProfile {
+        if automaticOnly {
+            return .custom(ThermalProfileConfig(name: "macOS Auto", isAutomaticOnly: true, curve: FanCurve(points: [])))
+        }
         switch profileMode {
         case .silent:
             return .silent

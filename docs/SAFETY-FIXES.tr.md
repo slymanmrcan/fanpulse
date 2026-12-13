@@ -17,11 +17,11 @@
 
 ## Ekran kilidi ve gerçek fan devri
 
-**Kilitlenince Silent seçilir.** [Uygulama](../Sources/MonitorApp/MonitorAppDelegate.swift) ekran kilidi bildirimini veya kullanıcı oturumunun devreden çıkmasını dinler. [Profil seçimi](../Sources/MonitorApp/MonitorAppState.swift) mevcut tercihlere kaydedilir. Kilidi açmak, uykudan uyanmak veya uygulamayı yeniden başlatmak eski profili etkinleştirmez. Kaydedilmiş eğri ve manuel hedefler korunur.
+**13 Aralık güncellemesi · Kilit geçici olarak kontrolü macOS’a bırakır.** [Uygulama](../Sources/MonitorApp/MonitorAppDelegate.swift) ekran kilidi bildirimini veya kullanıcı oturumunun devreden çıkmasını dinler. [Profil seçimi](../Sources/MonitorApp/MonitorAppState.swift), eğri ve manuel hedefler kayıtlı kalır. Uyanma veya kilit açma bildirimi yalnızca oturum denetimini tetikler. Açılışta ve kilit sonrasında kayıtlı profil ancak oturum etkin ve kilit açıkken uygulanır. Kullanıcının seçtiği Silent da korunur.
 
 Uygulama açılışta ve aktif kontrol sırasında [macOS konsol oturumunu](https://developer.apple.com/documentation/coregraphics/cgsessioncopycurrentdictionary()) da denetler. Kilit için kullanılan [bildirim adı](https://resources.jetbrains.com/storage/products/kotlinconf-2025/may-22/Building%20a%20macOS%20screen%20saver%20with%20Kotlin%20_%20Marton%20Braun.pdf#page=53) ve `CGSSessionScreenIsLocked` alanı belgelenmiş bir macOS garantisi taşımaz. Sadece ekranın kararması kilit olayı sayılmaz.
 
-**Devir sapması kalıcıysa Silent seçilir.** [HardwarePoller](../Sources/MonitorAppCore/HardwarePoller.swift) her fanın anlık ölçümünü önceki onaylı hedefiyle karşılaştırır. Mutlak fark hem 400 RPM’i hem hedefin %20’sini aşarsa süre başlar. Pozitif hedefte sıfır veya negatif ölçüm de sapma sayılır. Bu eşikler uygulamanın varsayılanlarıdır. Hedef değiştiğinde henüz uygulanmamış yeni değeri eski ölçümle karşılaştırmaz.
+**Devir sapması kalıcıysa Silent eğrisi dahil tüm hedefler durdurulur.** [HardwarePoller](../Sources/MonitorAppCore/HardwarePoller.swift) her fanın anlık ölçümünü önceki onaylı hedefiyle karşılaştırır. Mutlak fark hem 400 RPM’i hem hedefin %20’sini aşarsa süre başlar. Pozitif hedefte sıfır veya negatif ölçüm de sapma sayılır. Bu eşikler uygulamanın varsayılanlarıdır. Hedef değiştiğinde henüz uygulanmamış yeni değeri eski ölçümle karşılaştırmaz.
 
 Sapma 10 saniye boyunca sürerse uygulama otomatik moda geçiş ister, menü çubuğunda uyarı gösterir ve yerel kayda `fanSpeedMismatch` yazar. Geçerli bir ölçümün tolerans içine dönmesi, uyanma veya 7,5 saniyeden uzun ölçüm arası süreyi sıfırlar. [Canlı sekmesi](../Sources/MonitorApp/PopoverRootView.swift) her fanın hedef ve ölçülen devrini ayrı gösterir. Okunamayan devir sıfır olarak gelebilir. Bu uyarı tek başına mekanik arıza kanıtı değildir.
 

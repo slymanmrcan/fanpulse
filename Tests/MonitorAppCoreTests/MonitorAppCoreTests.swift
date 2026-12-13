@@ -449,6 +449,221 @@ struct MonitorAppCoreTests {
         #expect(spy.snapshot.invalidated == true)
     }
 
+    @Test("Silent requests maximum on the first 85 °C sample and reports critical peaks separately")
+    func silentThermalWarning() async {
+        let transport = makeMockM4Transport(cpuTemp: 66)
+        let spy = SpyFanCommandClient()
+        let poller = HardwarePoller(
+            sensorReader: HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource()),
+            commandClient: spy,
+            preferences: MonitorPreferences(profileMode: .silent)
+        )
+        let normal = await poller.pollOnce(now: 100)
+        #expect(normal.evaluation?.safetyDecision == .normal)
+        #expect(normal.automaticControlConfirmed)
+        #expect(spy.snapshot.setTargetsCalls.isEmpty)
+        transport.setDouble(key: "Tp01", type: .flt, value: 70)
+        let start = await poller.pollOnce(now: 100.5)
+        #expect(start.appliedTargetsRPM[0] == 1585)
+        transport.setDouble(key: "Tp01", type: .flt, value: 85)
+        let maximum = await poller.pollOnce(now: 101)
+        #expect(maximum.appliedTargetsRPM[0] == 4900)
+        #expect(maximum.silentCoolingRequested)
+        #expect(!maximum.silentHandoffWarning)
+        #expect(!maximum.thermalWarning)
+        transport.setDouble(key: "F0Ac", type: .flt, value: 4900)
+        transport.set(key: "F0Md", type: .ui8, bytes: [1])
+        for (index, celsius) in [98.6, 101.1, 90.7, 108.0, 90.0].enumerated() {
+            transport.setDouble(key: "Tp01", type: .flt, value: celsius)
+            let hot = await poller.pollOnce(now: 102 + 2 * Double(index))
+            #expect(hot.evaluation?.safetyDecision == .emergencyMax(reasons: [.dieCritical]))
+            #expect(hot.appliedTargetsRPM[0] == 4900)
+            #expect(hot.thermalWarning)
+            #expect(!hot.automaticControlConfirmed)
+        }
+        transport.setDouble(key: "Tp01", type: .flt, value: 89.9)
+        let cool = await poller.pollOnce(now: 112)
+        #expect(!cool.thermalWarning)
+        #expect(cool.evaluation?.safetyDecision == .normal)
+        #expect(cool.appliedTargetsRPM[0] == 4900)
+        transport.setDouble(key: "Tp01", type: .flt, value: 66)
+        let idle = await poller.pollOnce(now: 114)
+        #expect(idle.evaluation?.action == .releaseToAutomatic(reason: .silentProfile))
+        #expect(spy.snapshot.restoreCount == 1)
+    }
+
+    @Test("Silent retries a lost restore after helper recovery even if the menu has no metrics")
+    func silentReleaseAfterConnectionLoss() async {
+        let client = FlakyFanCommandClient(mode: .healthy)
+        let (poller, transport) = makeBreakerTestPoller(client: client, profile: .manual)
+        _ = await poller.pollOnce(now: 100)
+        transport.setDouble(key: "Tp01", type: .flt, value: 60)
+        transport.setDouble(key: "Tg05", type: .flt, value: 55)
+        transport.set(key: "F0Md", type: .ui8, bytes: [1])
+        client.setMode(.failing)
+        await poller.updatePreferences(MonitorPreferences(
+            profileMode: .silent,
+            menuBarDisplay: MenuBarDisplayOptions(showTemperature: false, showFanRPM: false)
+        ))
+        #expect(client.snapshot.restoreCalls == 1)
+        #expect(await poller.currentEffectivePollInterval() != nil)
+        let pending = await poller.pollOnce(now: 102)
+        #expect(pending.silentHandoffWarning)
+        #expect(pending.appliedTargetsRPM.isEmpty)
+        #expect(client.snapshot.restoreCalls == 1)
+        client.setMode(.healthy)
+        _ = await poller.pollOnce(now: 110)
+        await poller.waitForHelperProbe()
+        let stillManual = await poller.pollOnce(now: 112)
+        #expect(stillManual.silentHandoffWarning)
+        #expect(client.snapshot.restoreCalls == 2)
+        #expect(!client.snapshot.activeHold)
+        transport.set(key: "F0Md", type: .ui8, bytes: [0])
+        let automatic = await poller.pollOnce(now: 114)
+        #expect(automatic.automaticControlConfirmed)
+        #expect(!automatic.silentHandoffWarning)
+        #expect(client.snapshot.setTargetsCalls == 1)
+        #expect(client.snapshot.heartbeatCalls == 0)
+        #expect(client.snapshot.restoreCalls == 2)
+    }
+
+    @Test("Silent follows the hottest GPU, releases even while hot on lock and resumes after unlock")
+    func silentLockAndResume() async {
+        let transport = makeMockM4Transport(cpuTemp: 50)
+        transport.setDouble(key: "Tg05", type: .flt, value: 85)
+        let client = SpyFanCommandClient()
+        let prefs = MonitorPreferences(
+            profileMode: .silent,
+            menuBarDisplay: MenuBarDisplayOptions(showTemperature: false, showFanRPM: false)
+        )
+        let poller = HardwarePoller(
+            sensorReader: HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource()),
+            powerSourceProvider: FixedPowerSourceProvider(source: .battery),
+            commandClient: client, preferences: prefs
+        )
+        #expect(await poller.currentEffectivePollInterval() == 2)
+        #expect(await poller.pollOnce(now: 100).appliedTargetsRPM == [0: 4900])
+        var suspended = prefs
+        suspended.automaticOnly = true
+        await poller.updatePreferences(suspended)
+        #expect(client.snapshot.restoreCount == 1)
+        #expect(!client.snapshot.activeHold)
+        await poller.handleSystemWake()
+        transport.setDouble(key: "Tg05", type: .flt, value: 101)
+        let locked = await poller.pollOnce(now: 108)
+        #expect(locked.thermalWarning)
+        #expect(locked.automaticControlConfirmed)
+        #expect(!locked.silentCoolingRequested)
+        #expect(client.snapshot.setTargetsCalls.count == 1)
+        await poller.updatePreferences(prefs)
+        #expect(await poller.pollOnce(now: 110).appliedTargetsRPM == [0: 4900])
+        #expect(client.snapshot.setTargetsCalls.count == 2)
+    }
+
+    @Test("Silent warns when the helper cannot apply cooling")
+    func silentUnconfirmedCooling() async {
+        let client = FlakyFanCommandClient(mode: .failing)
+        let (poller, transport) = makeBreakerTestPoller(client: client, profile: .silent)
+        transport.setDouble(key: "Tp01", type: .flt, value: 101.1)
+        let snapshot = await poller.pollOnce(now: 100)
+        #expect(snapshot.silentCoolingRequested)
+        #expect(snapshot.appliedTargetsRPM.isEmpty)
+        #expect(snapshot.silentHandoffWarning)
+        #expect(snapshot.thermalWarning)
+        #expect(snapshot.helperError != nil)
+    }
+
+    @Test("Silent releases a leftover manual mode or Ftst lock through the helper without setting RPM",
+          arguments: ["F0Md", "Ftst"])
+    func silentOrphanedControl(key: String) async throws {
+        let transport = makeMockM4Transport(cpuTemp: 65)
+        transport.set(key: key, type: .ui8, bytes: [1])
+        let smc = SMCClient(transport: transport)
+        let reader = HardwareSensorReader(smc: smc, hid: EmptyHIDSource())
+        let controller = HelperController(
+            smcClient: smc, handoff: FanHandoff(client: smc),
+            thermalSource: LiveThermalFloorTemperatureSource(reader: reader)
+        )
+        let server = try HelperXPCServer(anonymousWithSigningMode: .insecureAnonymousTestingOnly, controller: controller)
+        server.resume()
+        defer { server.invalidate() }
+        let client = LiveFanCommandClient(client: try HelperXPCClient(endpoint: server.endpoint))
+        let poller = HardwarePoller(sensorReader: reader, commandClient: client)
+        let first = await poller.pollOnce(now: 100)
+        #expect(first.appliedTargetsRPM.isEmpty)
+        #expect(first.automaticControlConfirmed)
+        #expect(try smc.readUInt(key: key) == 0)
+        #expect(!transport.writeLog.isEmpty)
+        #expect(transport.writeLog.allSatisfy { ($0.key == "F0Md" || $0.key == "Ftst") && $0.bytes == [0] })
+        transport.clearWriteLog()
+        _ = await poller.pollOnce(now: 102)
+        _ = await poller.pollOnce(now: 112)
+        #expect(transport.writeLog.isEmpty)
+    }
+
+    @Test("Lock ends the client session while an existing root emergency cools down")
+    func silentDuringRootEmergency() async throws {
+        let transport = makeMockM4Transport(cpuTemp: 70)
+        let smc = SMCClient(transport: transport)
+        let reader = HardwareSensorReader(smc: smc, hid: EmptyHIDSource())
+        let controller = HelperController(
+            smcClient: smc, handoff: FanHandoff(client: smc),
+            thermalSource: LiveThermalFloorTemperatureSource(reader: reader)
+        )
+        let server = try HelperXPCServer(anonymousWithSigningMode: .insecureAnonymousTestingOnly, controller: controller)
+        server.resume()
+        defer { server.invalidate() }
+        let client = LiveFanCommandClient(client: try HelperXPCClient(endpoint: server.endpoint))
+        let poller = HardwarePoller(sensorReader: reader, commandClient: client,
+                                    preferences: MonitorPreferences(profileMode: .manual, manualTargetsRPM: [0: 2200]))
+        _ = await poller.pollOnce(now: 100)
+        transport.setDouble(key: "Tp01", type: .flt, value: 101)
+        #expect(controller.thermalFloorTick() == .engageEmergencyMax(maxCelsius: 101))
+        transport.clearWriteLog()
+        var locked = MonitorPreferences(profileMode: .silent)
+        locked.automaticOnly = true
+        await poller.updatePreferences(locked)
+        let hot = await poller.pollOnce(now: 102)
+        #expect(hot.helperState?.hasActiveHold == false)
+        #expect(hot.helperState?.thermalFloorActive == true)
+        #expect(!hot.automaticControlConfirmed)
+        #expect(hot.appliedTargetsRPM.isEmpty)
+        #expect(transport.writeLog.isEmpty)
+        transport.setDouble(key: "Tp01", type: .flt, value: 89)
+        #expect(controller.thermalFloorTick() == .clearEmergency(maxCelsius: 89))
+        let cool = await poller.pollOnce(now: 104)
+        #expect(cool.helperState?.thermalFloorActive == false)
+        #expect(cool.automaticControlConfirmed)
+        #expect(cool.fanSystem.fans.first?.mode == 0)
+        #expect(transport.writeLog == [.init(key: "F0Md", bytes: [0])])
+    }
+
+    @Test("Silent checks all fans and only accepts mode 3 on an uppercase Md key")
+    func silentModeReadback() async {
+        let transport = makeMockM4Transport()
+        let spy = SpyFanCommandClient()
+        let poller = HardwarePoller(
+            sensorReader: HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource()),
+            commandClient: spy
+        )
+        transport.set(key: "F0Md", type: .ui8, bytes: [3])
+        #expect(await poller.pollOnce(now: 100).automaticControlConfirmed)
+        transport.set(key: "FNum", type: .ui8, bytes: [2])
+        #expect(await poller.pollOnce(now: 102).silentHandoffWarning)
+        transport.set(key: "F1md", type: .ui8, bytes: [3])
+        #expect(await poller.pollOnce(now: 104).silentHandoffWarning)
+        transport.set(key: "F1md", type: .ui8, bytes: [1])
+        #expect(await poller.pollOnce(now: 106).silentHandoffWarning)
+        // No repeated writes against a new controller after a verified release.
+        #expect(spy.snapshot.restoreCount == 0)
+        await poller.updatePreferences(MonitorPreferences(profileMode: .silent))
+        #expect(await poller.pollOnce(now: 108).silentHandoffWarning)
+        #expect(spy.snapshot.restoreCount == 1)
+        transport.set(key: "F1md", type: .ui8, bytes: [0])
+        #expect(await poller.pollOnce(now: 110).automaticControlConfirmed)
+        #expect(spy.snapshot.setTargetsCalls.isEmpty)
+    }
+
     @Test("HardwarePoller Manual mode clamps RPM to hardware bounds and still enforces 95°C emergency Max override")
     func testManualModeClampAndEmergencyOverride() async {
         let transport = makeMockM4Transport(cpuTemp: 55.0, actualRPM: 1200.0)
@@ -681,7 +896,7 @@ struct MonitorAppCoreTests {
         )
         #expect(await activePoller.currentEffectivePollInterval() == HelperXPCConstants.defaultHeartbeatIntervalSeconds)
 
-        // Silent profile on battery with menu bar temp -> still uses full 10.0s battery interval
+        // Silent stays responsive even when the battery polling preference is slow.
         let silentPoller = HardwarePoller(
             sensorReader: reader,
             powerSourceProvider: FixedPowerSourceProvider(source: .battery),
@@ -691,7 +906,7 @@ struct MonitorAppCoreTests {
                 pollingPolicy: PollingIntervalPolicy(acIntervalSeconds: 2.0, batteryIntervalSeconds: 10.0)
             )
         )
-        #expect(await silentPoller.currentEffectivePollInterval() == 10.0)
+        #expect(await silentPoller.currentEffectivePollInterval() == 2.0)
     }
 
     @Test("TelemetryLogger appends valid JSONL lines and rotates cleanly at maxFileBytes")
@@ -769,12 +984,17 @@ struct MonitorAppCoreTests {
         let decodedLegacy = try JSONDecoder().decode(MonitorPreferences.self, from: Data(legacyJSON.utf8))
         #expect(decodedLegacy.profileMode == .balanced)
         #expect(decodedLegacy.globalHotkeyEnabled == true)
+        #expect(!decodedLegacy.automaticOnly)
 
         var updated = decodedLegacy
         updated.globalHotkeyEnabled = false
+        updated.profileMode = .silent
+        updated.automaticOnly = true
         let encoded = try JSONEncoder().encode(updated)
         let roundTripped = try JSONDecoder().decode(MonitorPreferences.self, from: encoded)
         #expect(roundTripped.globalHotkeyEnabled == false)
+        #expect(roundTripped.automaticOnly)
+        #expect(roundTripped.resolvedThermalProfile().config.isAutomaticOnly)
     }
 
     @Test("HardwarePoller recovers from a cached empty sensor discovery and flags the gap in telemetry")
@@ -914,7 +1134,7 @@ struct MonitorAppCoreTests {
         #expect(spy.snapshot.heartbeatCount == 0)
     }
 
-    @Test("Sustained RPM drift stops active profiles until explicit reselection", arguments: [ProfileMode.aggressiveBuild, .manual])
+    @Test("Sustained RPM drift stops active profiles until explicit reselection", arguments: [ProfileMode.aggressiveBuild, .manual, .silent])
     func persistentFanSpeedFault(profile: ProfileMode) async {
         let client = FlakyFanCommandClient(mode: .healthy)
         let (poller, transport) = makeBreakerTestPoller(client: client, profile: profile)

@@ -61,6 +61,20 @@ public struct AppStrings: Sendable {
     // MARK: - Header & Profiles
 
     public var emergencyMaxBadge: String { t("EMERGENCY MAX", "ACİL MAX") }
+    var thermalWarningBadge: String { t("HIGH TEMP", "YÜKSEK ISI") }
+    var automaticConfirmed: String { t("macOS Auto · Ramp at 70 °C · Max at 85 °C", "macOS otomatik · 70 °C’de artış · 85 °C’de tam devir") }
+    var silentCoolingUnavailable: String {
+        t("Cooling unconfirmed. Check the helper.", "Soğutma doğrulanamadı. Yardımcı servisi kontrol et.")
+    }
+    var fanControlStopped: String {
+        t("Safety stop. Check the fan and select a profile.", "Koruma etkin. Fanı kontrol edip bir profil seç.")
+    }
+    var retryAutomatic: String {
+        t("Auto unconfirmed. Select Silent again to retry.", "Otomatik mod doğrulanamadı. Tekrar Silent’ı seç.")
+    }
+    var coolingBeforeRelease: String {
+        t("Emergency cooling active until below 90 °C", "Acil soğutma etkin · 90 °C altında macOS’a döner")
+    }
     public var powerBattery: String { t("Battery", "Batarya") }
     public var powerAC: String { t("AC Power", "AC Güç") }
     public var pollingPaused: String { t("Paused", "Duraklatıldı") }
@@ -103,7 +117,7 @@ public struct AppStrings: Sendable {
     public func profileDescription(_ mode: ProfileMode) -> String {
         switch mode {
         case .silent:
-            return t("100% macOS automatic fan control (F*Md=0)", "100% macOS otomatik kontrol (F*Md=0)")
+            return t("Silent cooling · Ramp at 70 °C · Max at 85 °C", "Sessiz soğutma · 70 °C’de artış · 85 °C’de tam devir")
         case .balanced:
             return t("Mildly proactive, 62°C ramp, 90°C 100%", "Hafif proaktif, 62°C tırmanış, 90°C %100")
         case .aggressiveBuild:
@@ -154,8 +168,8 @@ public struct AppStrings: Sendable {
     public var acPollingInterval: String { t("AC Power Interval", "AC Güç Aralığı") }
     public var pollingFootnote: String {
         t(
-            "Automatically 10s on battery · Pauses completely in Silent mode when hidden with no menu bar metrics.",
-            "Bataryada otomatik 10 sn · Silent + kapalıyken metrik yoksa duraklatılır."
+            "Silent checks temperatures at least every 2s, including on battery.",
+            "Silent modunda sıcaklık bataryada da en geç 2 saniyede bir kontrol edilir."
         )
     }
 
@@ -169,18 +183,18 @@ public struct AppStrings: Sendable {
     public var helperAutoNoHold: String { t("Auto (No Hold)", "Otomatik (Hold Yok)") }
     var helperReleasePending: String { t("Auto unconfirmed", "Otomatik mod doğrulanamadı") }
     var lockProtection: String {
-        t("Screen lock selects Silent until you choose a profile.",
-          "Ekran kilitlenince Silent seçilir. Yeni bir profil seçene kadar bu mod korunur.")
+        t("FanPulse remembers your profile. macOS controls the fans while locked. Your profile resumes after unlock.",
+          "FanPulse son profilini hatırlar. Ekran kilitliyken fanı macOS yönetir. Kilidi açınca seçtiğin profil devam eder.")
     }
     var lockedStop: String {
-        t("Silent selected on lock. Choose a profile to resume.",
-          "Kilitlenince Silent seçildi. Devam etmek için bir profil seç.")
+        t("Profile paused until the session is active and unlocked.",
+          "Oturum etkinleşip kilit açılana kadar profil duraklatıldı.")
     }
     func speedFault(_ fault: FanSpeedFault) -> String {
         let target = String(format: "%.0f", fault.targetRPM)
         let actual = String(format: "%.0f", fault.actualRPM)
-        return t("Fan \(fault.index + 1) speed mismatch. Target \(target), measured \(actual) RPM. Silent selected. Check the fan.",
-                 "Fan \(fault.index + 1) devir farkı. Hedef \(target), ölçüm \(actual) RPM. Silent seçildi. Fanı kontrol et.")
+        return t("Fan \(fault.index + 1) speed mismatch. Target \(target), measured \(actual) RPM. Control paused. Check the fan.",
+                 "Fan \(fault.index + 1) devir farkı. Hedef \(target), ölçüm \(actual) RPM. Kontrol durduruldu. Fanı kontrol et.")
     }
     var helperCheckRequired: String { t("Check helper", "Servisi kontrol et") }
     public var helperThermalFloorEmergency: String { t("EMERGENCY OVERRIDE (≥95°C)", "ACİL OVERRIDE (≥95°C)") }

@@ -49,7 +49,8 @@ Apple Silicon Mac'ler sessizliği önceliklendirdiği için ağır derleme veya 
 ## Öne Çıkan Özellikler
 
 - **Tek Tıkla 5 Profil**:
-  - `Silent` — %100 macOS otomatik fan kontrolü (`F*Md = 0`).
+  - FanPulse açılışta son seçtiğin profili yükler. Ekran kilitlenince veya kullanıcı değişince fanı geçici olarak macOS’a bırakır. Oturumun yeniden etkinleşip kilit açılınca profil devam eder. Kalıcı devir sapması olursa yeniden profil seçene kadar kontrol macOS’ta kalır.
+  - `Silent` — Başlangıçta 70 °C altında fanı macOS yönetir. En sıcak CPU/GPU sensörü 70 °C’ye ulaştığında FanPulse, fanın minimum ve maksimum devri arasındaki aralığın %15’inden başlayarak hedefi doğrusal artırır. 85 °C’de maksimum devri ister. Sıcaklık 67 °C’nin altına düşünce kontrolü macOS’a bırakır. Yardımcı servis hedefi onaylamazsa uyarı gösterir.
   - `Balanced` — Hafif proaktif eğri (62 °C tırmanış, 90 °C %100).
   - `Aggressive / Build` — CPU/GPU yükü 4 sn boyunca > %55 olduğunda ön-devir, 84 °C %100, 15 sn soğuma beklemesi.
   - `Custom` — Sürüklenebilir **PCHIP** veya **Lineer** eğri editörü + yük ön-besleme, `dT/dt` ve soğuma ayarları.
@@ -71,7 +72,7 @@ FanPulse, hata sonrasında kontrolü macOS’a devretmeyi dener. Donanım yanıt
 | **SMC Yazma İzin Listesi** | `SMCClient` yalnızca `Ftst`, `FS! `, `F[0-9]Md`, `F[0-9]md` ve `F[0-9]Tg` anahtarlarına yazmaya izin verir. |
 | **Çift Yönlü XPC Pinning** | `CodeSigningPolicy` Developer ID Team ID veya sıkı 40-hex `cdhash` eşleşmesi zorunlu kılar (fail-closed). |
 | **Heartbeat Watchdog** | Servis, 15 saniyelik zaman aşımını 5 saniyede bir kontrol eder. Acil soğutma ve devam eden devralma dışında süresi dolan oturumu kapatır ve otomatik moda dönüşü doğrulamayı dener. |
-| **Root `ThermalFloor`** | Çip sıcaklığı ≥ 95 °C olduğunda bağımsız root döngüsü fanı %100'e çeker (`< 90 °C`'de serbest bırakır, 3 sensör hatasında Auto'ya düşer). |
+| **Root `ThermalFloor`** | FanPulse fanı yönetirken çip 95 °C’ye ulaşırsa bağımsız servis en yüksek devri ister. Sıcaklık 90 °C altına inince bu ek koruma sona erer. Üç ardışık sensör hatasında servis otomatik moda dönüşü dener. |
 | **Uyku / Sinyaller** | `WillSleep`, `SIGTERM` ve `SIGINT` anında aktif devralmayı kesip kontrolü macOS'a geri verir. |
 
 Detaylar ve güvenlik açığı bildirimi için [SECURITY.md](SECURITY.md) dosyasına bakın.

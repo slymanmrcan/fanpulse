@@ -62,7 +62,7 @@ public struct MenuBarDisplayOptions: Sendable, Equatable, Codable {
 /// Power-aware polling interval policy:
 /// - AC power: `2.0 s` default (user-configurable `1.0...10.0 s`).
 /// - Battery power: `10.0 s` default (auto-switched via `IOPSCopyPowerSourcesInfo`).
-/// - Silent (automatic) mode + Popover closed + no live menu bar metrics: paused (`nil` interval, 0% CPU).
+/// - Silent with no visible metrics: no UI interval. HardwarePoller can still check the handoff.
 public struct PollingIntervalPolicy: Sendable, Equatable, Codable {
     public static let minACInterval: Double = 1.0
     public static let maxACInterval: Double = 10.0

@@ -575,10 +575,21 @@ struct ThermalControlCoreTests {
         #expect(try client.readUInt(key: "F0Md", bypassInventory: true) == 0)
         #expect(try client.readUInt(key: "Ftst", bypassInventory: true) == 0)
 
-        // Phase G: Silent profile always stays automatic
+        // Phase G: Silent returns to automatic below its cooling range.
         engine.setProfile(.silent)
-        let silentEval = try step(cpuTemp: 78.0, cpuLoad: 85.0)
+        let silentEval = try step(cpuTemp: 69.0, cpuLoad: 85.0)
         #expect(silentEval.action == .releaseToAutomatic(reason: .silentProfile))
+        _ = try step(cpuTemp: 70.0, cpuLoad: 0)
+        #expect(handoff.lastAppliedTargets[0] == 1585)
+        _ = try step(cpuTemp: 78.0, cpuLoad: 0)
+        #expect(handoff.lastAppliedTargets[0] == 3353)
+        let maxEval = try step(cpuTemp: 85.0, cpuLoad: 0)
+        #expect(maxEval.safetyDecision == .normal)
+        #expect(handoff.lastAppliedTargets[0] == 4900)
+        _ = try step(cpuTemp: 67.0, cpuLoad: 0)
+        #expect(!handoff.activeManualFans.isEmpty)
+        _ = try step(cpuTemp: 66.9, cpuLoad: 0)
+        #expect(handoff.activeManualFans.isEmpty)
     }
 
     @Test("SafetyPolicy clears battery/storage emergency latches if those sensors disappear (never stuck at 100%)")

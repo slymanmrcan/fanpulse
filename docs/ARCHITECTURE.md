@@ -105,7 +105,7 @@ Her modül tek bir sorumluluğa sahiptir ve donanım/XPC I/O katmanları protoko
      5. `SafetyPolicy`: Kritik eşikte (CPU/GPU ≥ 95 °C, 90 °C histerezis; batarya ≥ 55 °C, SSD ≥ 75 °C) stabilizer'ı atlayarak anında **%100 Max RPM** zorlar; birincil die sensör kaybında (3 ardışık hata) macOS otomatiğine döner ve batarya/SSD sensörü 3 ardışık tick kaybolursa acil latch'i temizleyerek %100'de takılı kalmayı önler.
      6. `FanTargetStabilizer`: Yükselişte **0 sn dwell** ve yüksek slew-rate (hızlı devirlenme: 500–800 RPM/s); düşüşte **12–15 sn soğutma beklemesi (post-load cooldown)** + yumuşak azaltma (120–150 RPM/s) + 150 RPM deadband.
    - **Hazır Profiller:**
-     - **`Silent`:** Tamamen macOS otomatik kontrolü (`F*Md = 0`, `Ftst = 0`).
+     - **`Silent`** 70 °C’de fanın devir aralığının %15’inden başlar ve hedefi 85 °C’ye kadar doğrusal artırır. 85 °C’de yükselme hız sınırını atlayarak maksimum devri ister. 67 °C altında macOS’a döner. Her fanın modunu ve varsa `Ftst` değerini okuyarak geçişi doğrular. Kilit veya kalıcı devir sapması sırasında `automaticOnly` bu eğriyi devre dışı bırakır. Kilit yalnızca geçici ayarları değiştirir.
      - **`Balanced`:** Hafif proaktif; 62 °C'de tırmanış, 90 °C'de %100.
      - **`Aggressive / Build` (Önerilen Aktif Profil):** Yük > %55–60 (4 sn) olunca fan hemen kımıldar (%35–50 ön-devir), 55 °C'de eğri başlar, 75 °C'de ~%75, **83–85 °C'de %100 Full**, build bitince 15 sn kasadaki ısıyı atıp sessize döner.
      - **`Custom`:** Kullanıcının kendi sıcaklık eğrisi + yük ön-besleme hassasiyeti.
@@ -171,8 +171,7 @@ stateDiagram-v2
 
 - **Tarama Sıklığı (`PollingIntervalPolicy`):**
   - Prizde (AC): **2.0 sn** (kullanıcı ayarlı `1–10 sn`).
-  - Bataryada: Silent modda **10.0 sn** (`IOPSCopyPowerSourcesInfo` ile otomatik geçiş); aktif fan kontrolü (Balanced / Aggressive / Custom / Manual) açıkken `HardwarePoller` aralığı en fazla `heartbeatIntervalSeconds` (**5.0 sn**) ile sınırlar, böylece 15 sn helper watchdog'una karşı her zaman ≥ 3× güvenlik payı kalır.
-  - Otomatik mod + Popover kapalı: Menü çubuğunda canlı metrik yoksa tarama durur; varsa yalnızca seçili 1–2 sensör okunur.
+  - `HardwarePoller` Silent profilinde tarama aralığını bataryada ve göstergeler gizliyken de en fazla 2 saniye olarak ayarlar. Diğer aktif profillerde üst sınır 5 saniyedir. Silent modunda pencere kapalıyken ve kontrol macOS’tayken yalnızca CPU/GPU sıcaklıkları ve fan verileri okunur.
 - **UI Çizim İzolasyonu (`WhileVisibleModifier`):** Popover veya ayar penceresi kapalı/gizliyken (`NSWindow.didChangeOcclusionStateNotification`) SwiftUI state/grafik güncellemeleri tamamen susturulur; yalnızca menü çubuğu metni değer değiştiğinde güncellenir.
 - **Sıfır Gereksiz İşlem Taraması:** `KERN_PROC_ALL` / süreç CPU taraması arka planda **hiç çalışmaz**; yalnızca kullanıcı "Sıcaklık / Süreç" görünümünü açarsa devreye girer.
 - **Sabit Bellekli Geçmiş (`RingBuffer`):** Sensör başına sabit kapasiteli dairesel tampon (ör. 512 örnek × maks 32 sensör ≈ **< 0.5 MB**). Aylarca açık kalsa bile bellek sızıntısı/büyümesi olmaz; gömülü veritabanı (LevelDB/SQLite) kullanılmaz.

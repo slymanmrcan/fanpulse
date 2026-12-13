@@ -117,9 +117,23 @@ public struct ThermalControlEngine: Sendable {
     public mutating func evaluate(_ input: ControlTickInput) -> ControlEvaluation {
         let cfg = profile.config
         let aggregates = SensorAggregator.aggregate(input.readings)
+        // The temperature is still critical when macOS owns the fans.
+        let safetyDecision = safetyPolicy.evaluate(aggregates: aggregates)
 
-        // Silent profile: completely hand back control to macOS automatic.
-        if cfg.isAutomaticOnly {
+        let isEmergency: Bool
+        if case .emergencyMax = safetyDecision {
+            isEmergency = true
+        } else {
+            isEmergency = false
+        }
+
+        // Use the raw die reading on entry. A 3 °C gap prevents repeated handoffs
+        // around 70 °C. Missing samples during cooling follow SafetyPolicy below.
+        let silentThreshold = stabilizers.isEmpty ? ThermalProfile.silentStartCelsius : ThermalProfile.silentReleaseCelsius
+        if cfg.isAutomaticOnly || (profile == .silent && !isEmergency &&
+            (aggregates.primaryDie ?? smoother.value ?? 0) < silentThreshold) {
+            stabilizers.removeAll()
+            smoother.reset()
             return ControlEvaluation(
                 action: .releaseToAutomatic(reason: .silentProfile),
                 aggregates: aggregates,
@@ -129,15 +143,13 @@ public struct ThermalControlEngine: Sendable {
                 loadFloorFraction: 0.0,
                 rateBoostFraction: 0.0,
                 combinedFraction: 0.0,
-                safetyDecision: .normal
+                safetyDecision: safetyDecision
             )
         }
 
-        // 1. Safety supervisor check
-        let safetyDecision = safetyPolicy.evaluate(aggregates: aggregates)
-
         if case .sensorFaultFallbackToAuto(let misses) = safetyDecision {
             stabilizers.removeAll()
+            if profile == .silent { smoother.reset() }
             return ControlEvaluation(
                 action: .releaseToAutomatic(reason: .sensorFault(consecutiveMisses: misses)),
                 aggregates: aggregates,
@@ -166,13 +178,6 @@ public struct ThermalControlEngine: Sendable {
         let loadFloor = loadFeedforward.update(load: input.load, dt: input.dt)
         let curveFraction = smoothedTemp.map { cfg.curve.evaluate(celsius: $0) } ?? 0.0
 
-        let isEmergency: Bool
-        if case .emergencyMax = safetyDecision {
-            isEmergency = true
-        } else {
-            isEmergency = false
-        }
-
         // Hybrid proactive formula: max(Curve(T), LoadFloor(CPU%, GPU%), Curve(T) + RateBoost(dT/dt))
         let combinedFraction: Double
         if isEmergency {
@@ -200,7 +205,7 @@ public struct ThermalControlEngine: Sendable {
                 minRPM: fan.minRPM,
                 maxRPM: fan.maxRPM,
                 dt: input.dt,
-                emergencyBypass: isEmergency
+                emergencyBypass: isEmergency || (profile == .silent && combinedFraction == 1.0)
             )
             stabilizers[fan.index] = stabilizer
             targets[fan.index] = stabilized.targetRPM

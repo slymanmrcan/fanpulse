@@ -46,16 +46,19 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
             telemetryLogger: TelemetryLogger()
         )
 
-        // Rescan SMC temperature keys after sleep so a stale/partial discovery cannot stick.
+        let state = MonitorAppState(poller: poller)
+        // Rescan SMC temperature keys and recheck the console after sleep.
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
-        ) { _ in
-            Task { await poller.handleSystemWake() }
+        ) { [weak state] _ in
+            Task { @MainActor in
+                await poller.handleSystemWake()
+                state?.handleSessionActivation()
+            }
         }
 
-        let state = MonitorAppState(poller: poller)
         state.setMenuBarSnapshotHandler { [weak self] renderData in
             self?.updateStatusItem(with: renderData)
         }
@@ -64,7 +67,7 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
         }
         self.appState = state
 
-        // These events only relinquish control. Unlock never reactivates a profile.
+        // Suspend immediately on lock. Activation only triggers a fresh console check.
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(sessionLocked(_:)),
             name: Notification.Name("com.apple.screenIsLocked"), object: nil,
@@ -74,7 +77,15 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
             self, selector: #selector(sessionLocked(_:)),
             name: NSWorkspace.sessionDidResignActiveNotification, object: nil
         )
-        state.checkConsoleSession()
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(sessionActivated(_:)),
+            name: Notification.Name("com.apple.screenIsUnlocked"), object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(sessionActivated(_:)),
+            name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil
+        )
 
         setupStatusItem()
         setupPopover(state: state)
@@ -111,6 +122,10 @@ public final class MonitorAppDelegate: NSObject, NSApplicationDelegate, NSPopove
 
     @objc private func sessionLocked(_ notification: Notification) {
         appState?.handleSessionLock()
+    }
+
+    @objc private func sessionActivated(_ notification: Notification) {
+        appState?.handleSessionActivation()
     }
 
     // MARK: - Single-Instance Guard

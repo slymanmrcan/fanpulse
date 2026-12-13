@@ -95,6 +95,18 @@ struct HardwareSensorsTests {
         #expect(fanSystem.ftstValue == 0)
     }
 
+    @Test("Fan mode readback uses the per-fan Intel bit when mode keys are absent")
+    func intelModeReadback() throws {
+        let smc = InMemorySMCTransport()
+        smc.set(key: "FNum", type: .ui8, bytes: [2])
+        smc.set(key: "FS! ", type: .ui16, bytes: [0, 2])
+        let reader = HardwareSensorReader(smc: SMCClient(transport: smc))
+        let fans = try reader.readFanSystem().fans
+        #expect(fans.map(\.mode) == [0, 1])
+        #expect(fans.map(\.modeKey) == ["FS! ", "FS! "])
+        #expect(smc.writeLog.isEmpty)
+    }
+
     @Test("Budget-truncated #KEY scan is not cached: temperature keys are found on the next read")
     func partialDiscoveryIsRetried() throws {
         let mockSMC = InMemorySMCTransport()

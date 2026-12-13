@@ -49,7 +49,8 @@ Apple Silicon Macs prioritize acoustics and often keep fans near idle (`~1000 RP
 ## Key Features
 
 - **5 One-Click Profiles**:
-  - `Silent` — 100% macOS automatic fan control (`F*Md = 0`).
+  - FanPulse remembers your selection across launches. Locking the screen or switching users temporarily returns control to macOS. Your profile resumes when your session is active and unlocked. A sustained fan speed mismatch suspends control until you select a profile again.
+  - `Silent` — Starts with macOS Auto below 70 °C. When the hottest CPU or GPU sensor reaches 70 °C, the target ramps linearly from 15% of the available RPM range to maximum at 85 °C. Below 67 °C, control returns to macOS. A warning appears if the helper cannot confirm the target.
   - `Balanced` — Mildly proactive curve (62 °C ramp, 90 °C 100%).
   - `Aggressive / Build` — Pre-spins fans when sustained CPU/GPU load exceeds 55% for 4s, hits 100% at 84 °C, holds 15s cooldown.
   - `Custom` — Draggable **PCHIP** (monotone cubic) or **Linear** curve editor + feedforward, `dT/dt`, and cooldown tuning.
@@ -71,7 +72,7 @@ FanPulse attempts to return fan control to macOS after a failure. It cannot conf
 | **SMC Write Allowlist** | `SMCClient` only permits writes to `Ftst`, `FS! `, `F[0-9]Md`, `F[0-9]md`, and `F[0-9]Tg`. |
 | **Mutual XPC Pinning** | `CodeSigningPolicy` enforces Developer ID Team ID or strict 40-hex `cdhash` pinning (fail-closed). |
 | **Heartbeat Watchdog** | The helper checks for a 15-second timeout every 5 seconds. Outside an active takeover or emergency override, it attempts to restore and verify macOS Auto on expiry. |
-| **Root `ThermalFloor`** | Independent root safety loop overrides to 100% max RPM at ≥ 95 °C (clears `< 90 °C`, auto-fallback on 3 sensor faults). |
+| **Root `ThermalFloor`** | While FanPulse controls the fans, the helper independently requests maximum RPM at 95 °C. This override clears below 90 °C. Three consecutive sensor failures trigger a return to automatic control. |
 | **Sleep / Signals** | `WillSleep`, `SIGTERM`, and `SIGINT` abort active takeovers immediately and hand fans back to macOS. |
 
 See [SECURITY.md](SECURITY.md) for full details and vulnerability reporting.

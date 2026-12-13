@@ -167,12 +167,15 @@ public final class HardwareSensorReader: Sendable {
             // Probe M5+ lowercase `F%dmd` first, then M1-M4 `F%dMd`.
             var mode: Int? = nil
             var modeKey: String? = nil
-            if let lowerVal = try? smc.readUInt(key: "F\(i)md") {
+            if let lowerVal = try? smc.readUInt(key: "F\(i)md", bypassInventory: true) {
                 mode = Int(lowerVal)
                 modeKey = "F\(i)md"
-            } else if let upperVal = try? smc.readUInt(key: "F\(i)Md") {
+            } else if let upperVal = try? smc.readUInt(key: "F\(i)Md", bypassInventory: true) {
                 mode = Int(upperVal)
                 modeKey = "F\(i)Md"
+            } else if let mask = try? smc.readUInt(key: "FS! ", bypassInventory: true) {
+                mode = Int((mask >> i) & 1)
+                modeKey = "FS! "
             }
 
             fans.append(
@@ -191,11 +194,15 @@ public final class HardwareSensorReader: Sendable {
 
         var hasFtst = false
         var ftstValue: UInt64? = nil
-        if let ftstKey = SMCKey("Ftst"),
-           let info = try? smc.keyInfo(for: ftstKey, bypassInventory: true),
-           info.dataSize > 0 {
+        do {
+            _ = try smc.keyInfo(for: SMCKey("Ftst")!, bypassInventory: true)
             hasFtst = true
-            ftstValue = try? smc.readUInt(key: ftstKey)
+            ftstValue = try? smc.readUInt(key: "Ftst", bypassInventory: true)
+        } catch SMCError.keyNotFound {
+            // This controller does not expose the optional unlock flag.
+        } catch {
+            // An unreadable flag cannot confirm that the thermal manager was released.
+            hasFtst = true
         }
 
         return FanSystemSnapshot(fans: fans, hasFtst: hasFtst, ftstValue: ftstValue)
