@@ -65,7 +65,7 @@ public final class HardwareSensorReader: Sendable {
     }
 
     /// Reads valid temperature sensors from SMC + IOHID (read-only).
-    /// When `lightweight == true` (popover closed), reads only die sensors (`CPU`/`GPU`)
+    /// When `lightweight == true`, reads only die sensors (`CPU`/`GPU`)
     /// and skips IOHID enumeration to stay well under the `< 0.3%` idle CPU budget.
     public func readTemperatures(lightweight: Bool = false) throws(SMCError) -> [TemperatureReading] {
         let keys = try discoverTemperatureKeys()

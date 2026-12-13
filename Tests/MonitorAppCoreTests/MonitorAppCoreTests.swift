@@ -260,6 +260,20 @@ private func timedPoll(_ poller: HardwarePoller, now: TimeInterval) async -> (Mo
 
 @Suite("MonitorAppCore Tests")
 struct MonitorAppCoreTests {
+    @Test("Silent checks battery and storage before a hold even with the panel closed",
+          arguments: ["TB0T", "TH0a"])
+    func silentBackgroundEmergency(key: String) async {
+        let transport = makeMockM4Transport(cpuTemp: 60)
+        transport.setDouble(key: key, type: .flt, value: key == "TB0T" ? 56 : 76)
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+        let poller = HardwarePoller(sensorReader: reader, commandClient: SpyFanCommandClient())
+        let closed = await poller.pollOnce(now: 10)
+        #expect(closed.thermalWarning)
+        #expect(closed.appliedTargetsRPM[0] == 4900)
+        await poller.setPopoverVisible(true)
+        #expect(await poller.pollOnce(now: 12).thermalWarning)
+    }
+
     @Test("Legacy Silent stays automatic until an explicit profile selection")
     func legacySilent() async throws {
         let old = Data(#"{"profileMode":"silent"}"#.utf8)

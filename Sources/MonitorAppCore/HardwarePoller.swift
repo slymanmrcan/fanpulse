@@ -355,7 +355,7 @@ public actor HardwarePoller {
         lastTickTime = now
 
         let useLightweightRead = !preferences.pollingPolicy.shouldPollFullSensorSuite(
-            isAutomaticOnly: preferences.automaticOnly || (preferences.profileMode == .silent && !hasActiveHold),
+            isAutomaticOnly: preferences.automaticOnly,
             isPopoverVisible: isPopoverVisible
         )
         let temperatures = readTemperaturesWithRecovery(lightweight: useLightweightRead, now: now)
