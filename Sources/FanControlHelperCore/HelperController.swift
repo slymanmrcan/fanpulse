@@ -649,12 +649,13 @@ public final class HelperController: Sendable {
 
     /// Called synchronously on `kIOMessageSystemWillSleep` before `IOAllowPowerChange`.
     /// Immediately signals any in-flight `FanHandoff` takeover to abort, then releases all fans
-    /// to macOS automatic control while preserving the active session targets for wake reapply.
+    /// to macOS automatic control. Only the independent thermal override survives sleep.
     @discardableResult
     public func handleSystemWillSleep() -> FanReleaseResult {
         abortTakeover.withLock { $0 = true }
         let isTerminating: Bool = state.withLock { s in
             s.isSleeping = true
+            s.sessions.release(connectionID: nil, force: true)
             s.emergencyMaxApplied = false
             s.wakeGeneration &+= 1
             s.lifecycleGeneration &+= 1
@@ -666,8 +667,7 @@ public final class HelperController: Sendable {
 
     /// Called on `kIOMessageSystemHasPoweredOn`:
     /// 1. Invalidates SMC key caches, sensor discovery caches, and `FanHandoff` capabilities.
-    /// 2. Refreshes active session heartbeat timestamp (so sleep duration doesn't trigger false timeout).
-    /// 3. Schedules target reapply at `[0, 1, 3]` seconds if a hold or override is active.
+    /// 2. Resumes only emergency cooling. The app checks the console before sending fresh targets.
     public func handleSystemDidWake() {
         let (generation, shouldScheduleReapply, delays): (UInt64, Bool, [Double]) = state.withLock { s in
             guard !s.isTerminating else { return (s.wakeGeneration, false, []) }
@@ -681,13 +681,7 @@ public final class HelperController: Sendable {
             s.lifecycleGeneration &+= 1
             let gen = s.wakeGeneration
 
-            // Refresh heartbeat on wake so time spent asleep does not immediately expire the session.
-            if let active = s.sessions.activeSession {
-                _ = s.sessions.recordHeartbeat(connectionID: active.connectionID, nowSeconds: clock.nowSeconds)
-            }
-
-            let needsReapply = s.sessions.hasActiveSession || s.thermalFloor.isOverrideActive
-            return (gen, needsReapply, config.wakeReapplyDelaysSeconds)
+            return (gen, s.thermalFloor.isOverrideActive, config.wakeReapplyDelaysSeconds)
         }
 
         abortTakeover.withLock { $0 = false }
@@ -703,55 +697,12 @@ public final class HelperController: Sendable {
 
     /// Executes a single wake reapply pass if the wake generation is still current and not sleeping/terminating.
     public func reapplyAfterWake(expectedGeneration: UInt64) {
-        enum WakeOp {
-            case none
-            case emergencyMax(lifecycleGen: UInt64)
-            case restoreTargets([Int: Double], lifecycleGen: UInt64)
+        let generation: UInt64? = state.withLock { s in
+            guard !s.isTerminating, !s.isSleeping, s.wakeGeneration == expectedGeneration,
+                  s.thermalFloor.isOverrideActive else { return nil }
+            return s.lifecycleGeneration
         }
-
-        let op: WakeOp = state.withLock { s in
-            guard !s.isTerminating,
-                  !s.isSleeping,
-                  s.wakeGeneration == expectedGeneration
-            else {
-                return .none
-            }
-
-            if s.thermalFloor.isOverrideActive {
-                return .emergencyMax(lifecycleGen: s.lifecycleGeneration)
-            }
-
-            guard let session = s.sessions.activeSession else {
-                return .none
-            }
-            return .restoreTargets(session.requestedTargets, lifecycleGen: s.lifecycleGeneration)
-        }
-
-        switch op {
-        case .none:
-            return
-        case .emergencyMax(let lifecycleGen):
-            applyEmergencyMax(expectedGeneration: lifecycleGen)
-        case .restoreTargets(let targets, let lifecycleGen):
-            let res: Result<Void, any Error> = hardwareLock.withLock { _ in
-                do {
-                    _ = try handoff.acquire(targets: targets) { [weak self] in
-                        self?.shouldAbortTakeover(expectedGeneration: lifecycleGen) ?? true
-                    }
-                    return .success(())
-                } catch {
-                    return .failure(error)
-                }
-            }
-            state.withLock { s in
-                switch res {
-                case .success:
-                    s.lastError = nil
-                case .failure(let error):
-                    s.lastError = "Wake reapply failed: \(error)"
-                }
-            }
-        }
+        if let generation { applyEmergencyMax(expectedGeneration: generation) }
     }
 
     // MARK: - Private Helpers

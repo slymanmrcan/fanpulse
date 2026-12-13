@@ -7,7 +7,7 @@ import Synchronization
 /// - `kIOMessageCanSystemSleep`: immediately allows sleep (`IOAllowPowerChange`).
 /// - `kIOMessageSystemWillSleep`: synchronously invokes `onWillSleep()` (to release fans to macOS automatic)
 ///   and ALWAYS calls `IOAllowPowerChange` so sleep is never blocked.
-/// - `kIOMessageSystemHasPoweredOn`: invokes `onDidWake()` (to invalidate SMC caches and reapply active targets).
+/// - `kIOMessageSystemHasPoweredOn`: invokes `onDidWake()` (to invalidate SMC caches and resume emergency cooling if needed).
 public final class SystemPowerObserver: Sendable {
     // Fixed IOKit ABI constants from <IOKit/IOMessage.h>:
     // iokit_common_msg(sub) = (0xE0000000 | sub)

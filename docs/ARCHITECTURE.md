@@ -59,7 +59,7 @@ flowchart TD
     Session --> Handoff
     ThermalFloor -->|"1s Kontrol (Yalnız Hold Aktifken)"| SMC_H
     ThermalFloor -->|"≥95°C -> Max RPM"| Handoff
-    Power -->|"WillSleep -> Auto / DidWake -> Reapply"| Handoff
+    Power -->|"WillSleep -> Auto / DidWake -> Emergency only"| Handoff
     Handoff --> SMC_H
     SMC_H -->|"Yetkili Yazma (Ftst, F*Md/md, F*Tg)"| AppleSMC
 ```
@@ -150,7 +150,8 @@ stateDiagram-v2
     ThermalOverride --> ManualHold: Sıcaklık < 90°C (Hold aktifse)
     ThermalOverride --> Auto: Sıcaklık < 90°C (İstemci düşmüşse) veya 3x Sensör Kaybı
     ManualHold --> SleepAuto: kIOMessageSystemWillSleep -> abortTakeover + release() + IOAllowPowerChange
-    SleepAuto --> ManualHold: kIOMessageSystemHasPoweredOn -> [0, 1, 3]s reapply
+    SleepAuto --> Auto: Uyanma sonrası yeni hedef beklenir
+    SleepAuto --> ThermalOverride: Acil soğutma hâlâ etkin
     ManualHold --> Auto: restoreAutomatic / XPC invalidation / 15s Heartbeat timeout / SIGTERM
     Auto --> [*]: Helper idle exit
 ```
@@ -162,8 +163,8 @@ stateDiagram-v2
 | **Uygulama donması (hang / deadlock)** | İstemci 5 sn'lik heartbeat gönderemez → 15 sn'de watchdog tetiklenir; sıcaklık yükselirse 1 sn içinde root `ThermalFloor` devreye girer | Donmuş GUI hiçbir zaman cihazı aşırı ısıtamaz. |
 | **Helper `SIGTERM` / `SIGINT`** | `DispatchSource.makeSignalSource` → oturumu `.terminated` yapar → `smcLock` altında `release()` → temiz çıkış | Kapanırken fanlar manuelde bırakılmaz. |
 | **Helper `SIGKILL` / Crash** | Uygulama `HelperState` üzerinden orphan manuel fan tespit ederse veya `launchd` helper'ı yeniden başlattığında `StartupFanReconcile` (`F*Md==1 \|\| Ftst!=0`) çalışır | Öksüz kalmış manuel kilit bir sonraki açılışta otomatik temizlenir. |
-| **Sistem Uykusu (`Sleep`)** | Helper `IORegisterForSystemPower` (`kIOMessageSystemWillSleep`) → fanları macOS'a bırakır (`release()`), hedefi bellekte saklar → `IOAllowPowerChange`. App yazımları duraklatır | Uyku sırasında fanlar kilitli kalmaz, uyku gecikmez. |
-| **Uyanma (`Wake`)** | Helper `kIOMessageSystemHasPoweredOn` → SMC key envanterini temizler → `[0, 1, 3]` sn aralıklarla aktif profili/hedefi yeniden uygular | Firmware uyanırken `Ftst`/`F*Tg` sıfırlasa bile 3 sn içinde kararlı duruma döner. |
+| **Sistem Uykusu (`Sleep`)** | Helper `IORegisterForSystemPower` (`kIOMessageSystemWillSleep`) → fanları macOS'a bırakır (`release()`), eski istemci oturumunu kapatır → `IOAllowPowerChange`. App yazımları duraklatır | Uyku sırasında fanlar kilitli kalmaz, uyku gecikmez. |
+| **Uyanma (`Wake`)** | Helper `kIOMessageSystemHasPoweredOn` → SMC key envanterini temizler → yalnızca etkin acil soğutmayı 0, 1 ve 3. saniyelerde yeniden dener | Uygulama etkin ve kilidi açık oturumu doğruladıktan sonra yeni hedef gönderir. |
 
 ---
 

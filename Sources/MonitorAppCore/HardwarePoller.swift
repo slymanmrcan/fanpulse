@@ -215,6 +215,10 @@ public actor HardwarePoller {
     /// Called on `NSWorkspace.didWakeNotification`: SMC key layout / sensor state may have changed
     /// across sleep, so drop cached discovery and filter history and rescan on the next tick.
     public func handleSystemWake() {
+        // The helper discarded its pre-sleep session. Never renew an old target by heartbeat.
+        controlGeneration &+= 1
+        lastSentTargets.removeAll()
+        lastHeartbeatTime = nil
         checkSilentHandoff = true
         processPeak = nil
         speedMismatchSince.removeAll()

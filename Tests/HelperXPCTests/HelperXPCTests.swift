@@ -427,9 +427,9 @@ struct HelperXPCTests {
         #expect(second == .cleanAlreadyAutomatic)
     }
 
-    // MARK: - 9. Sleep / Wake Cycle with [0, 1, 3]s Reapply
+    // MARK: - 9. Sleep / Wake
 
-    @Test("Sleep releases fans and pauses writes; Wake invalidates caches and reapplies at [0, 1, 3]s")
+    @Test("Sleep drops the old session; wake requires a fresh target after the console check")
     func sleepAndWakeReapplyCycle() throws {
         let transport = makeM4Transport()
         let invalidateCounter = Mutex(0)
@@ -469,28 +469,37 @@ struct HelperXPCTests {
         #expect(harness.controller.getHelperState().isSleeping == false)
         #expect(invalidateCounter.withLock { $0 } == 1)
 
-        let tasks = scheduledWork.withLock { $0 }
-        #expect(tasks.map(\.delay) == [0.0, 1.0, 3.0])
+        #expect(!harness.controller.getHelperState().hasActiveHold)
+        #expect(!harness.controller.heartbeat(connectionID: connID, pid: 777).ok)
+        #expect(scheduledWork.withLock { $0.isEmpty })
+        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 0)
+        let fresh = harness.controller.setFanTargets(connectionID: connID, pid: 777, targets: [0: 2400])
+        #expect(fresh.ok)
+        #expect(try harness.clientSMC.readDouble(key: "F0Tg", bypassInventory: true) == 2400)
+    }
 
-        // Execute t=0s reapply
-        tasks[0].block()
-        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 1)
-        #expect(try harness.clientSMC.readDouble(key: "F0Tg", bypassInventory: true) == 3200.0)
-
-        // Simulate Apple Silicon firmware resetting F0Md=0 & Ftst=0 right after wake
-        transport.set(key: "F0Md", type: .ui8, bytes: [0])
-        transport.set(key: "Ftst", type: .ui8, bytes: [0])
-
-        // Execute t=1s reapply -> re-acquires 3200 RPM
-        tasks[1].block()
-        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 1)
-        #expect(try harness.clientSMC.readUInt(key: "Ftst", bypassInventory: true) == 1)
-        #expect(try harness.clientSMC.readDouble(key: "F0Tg", bypassInventory: true) == 3200.0)
-
-        // Execute t=3s reapply -> idempotent confirmation
-        tasks[2].block()
-        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 1)
-        #expect(try harness.clientSMC.readDouble(key: "F0Tg", bypassInventory: true) == 3200.0)
+    @Test("Only the independent emergency override can resume on wake without a client")
+    func emergencyAfterWake() throws {
+        let thermal = CountingThermalSource(initialCelsius: 97)
+        let scheduled = Mutex<[@Sendable () -> Void]>([])
+        let harness = try makeTestHarness(thermalSource: thermal, wakeScheduler: { _, work in
+            scheduled.withLock { $0.append(work) }
+        })
+        defer { harness.server.invalidate() }
+        #expect(harness.controller.setFanTargets(connectionID: UUID(), pid: 777, targets: [0: 2300]).ok)
+        _ = harness.controller.thermalFloorTick()
+        #expect(harness.controller.handleSystemWillSleep() == .released)
+        harness.controller.handleSystemDidWake()
+        let tasks = scheduled.withLock { $0 }
+        try #require(tasks.count == 3)
+        tasks[0]()
+        #expect(try harness.clientSMC.readDouble(key: "F0Tg", bypassInventory: true) == 4900)
+        thermal.setCelsius(80)
+        _ = harness.controller.thermalFloorTick()
+        tasks[1]()
+        tasks[2]()
+        #expect(!harness.controller.getHelperState().hasActiveHold)
+        #expect(try harness.clientSMC.readUInt(key: "F0Md", bypassInventory: true) == 0)
     }
 
     // MARK: - 10. Clean SIGTERM Shutdown

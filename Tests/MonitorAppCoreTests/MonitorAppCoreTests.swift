@@ -260,6 +260,21 @@ private func timedPoll(_ poller: HardwarePoller, now: TimeInterval) async -> (Mo
 
 @Suite("MonitorAppCore Tests")
 struct MonitorAppCoreTests {
+    @Test("Wake requires a new command even if hardware still reports the last manual mode")
+    func freshTargetsAfterWake() async {
+        let spy = SpyFanCommandClient()
+        let transport = makeMockM4Transport()
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+        let poller = HardwarePoller(sensorReader: reader, commandClient: spy,
+                                    preferences: MonitorPreferences(profileMode: .manual))
+        _ = await poller.pollOnce(now: 10)
+        transport.set(key: "F0Md", type: .ui8, bytes: [1])
+        await poller.handleSystemWake()
+        _ = await poller.pollOnce(now: 20)
+        #expect(spy.snapshot.setTargetsCalls.count == 2)
+        #expect(spy.snapshot.heartbeatCount == 0)
+    }
+
     @Test("Unreadable fan count does not confirm fanless hardware")
     func unknownFanCount() async {
         let transport = InMemorySMCTransport()
