@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The Processes tab shows the five busiest apps and keeps the last 20 temperature peaks at or above 80 °C with concurrent CPU usage on this Mac.
 - Remember the selected profile across restarts. Locking the screen or switching users temporarily returns control to macOS. The selected profile resumes when the console session is active and unlocked.
 - Compare each fan's measured RPM with its last confirmed target. Sustained deviations select Silent and show a menu bar warning. Live view shows measured and target RPM per fan.
 

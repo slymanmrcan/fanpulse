@@ -48,6 +48,9 @@ Apple Silicon Mac'ler sessizliği önceliklendirdiği için ağır derleme veya 
 
 ## Öne Çıkan Özellikler
 
+- **İşlemler** sekmesi, beş saniyede bir en çok CPU kullanan beş uygulamayı, toplam RAM kullanımını ve her gruptaki en yoğun işlemin PID’sini gösterir. CPU yüzdesi tüm çekirdeklerin toplamına göredir.
+  - FanPulse açıkken ekran kilitli olsa da ölçüm sürer. 80 °C ve üzerinde geçen her kesintisiz dönem için en yüksek sıcaklık, saat ve o örnekteki uygulama adları ile CPU payları kaydedilir. Son 20 olay yalnızca `~/Library/Logs/FanPulse/Activity/peaks.json` dosyasında tutulur. Komut satırı ve ortam değişkenleri okunmaz.
+  - Bir olayı açarak o sıradaki ilk beş uygulamaya bakabilirsin. Kısa işlemler örnekler arasında bitebilir. Eşzamanlı CPU yükü tek başına ısınmanın nedenini kanıtlamaz.
 - **Tek Tıkla 5 Profil**:
   - FanPulse açılışta son seçtiğin profili yükler. Ekran kilitlenince veya kullanıcı değişince fanı geçici olarak macOS’a bırakır. Oturumun yeniden etkinleşip kilit açılınca profil devam eder. Kalıcı devir sapması olursa yeniden profil seçene kadar kontrol macOS’ta kalır.
   - `Silent` — Başlangıçta 70 °C altında fanı macOS yönetir. En sıcak CPU/GPU sensörü 70 °C’ye ulaştığında FanPulse, fanın minimum ve maksimum devri arasındaki aralığın %15’inden başlayarak hedefi doğrusal artırır. 85 °C’de maksimum devri ister. Sıcaklık 67 °C’nin altına düşünce kontrolü macOS’a bırakır. Yardımcı servis hedefi onaylamazsa uyarı gösterir.

@@ -20,9 +20,11 @@ enum ScreenshotRenderer {
             (.live, "live-dark.png"),
             (.curve, "curve-dark.png"),
             (.settings, "settings-dark.png"),
+            (.processes, "processes-dark.png"),
         ]
 
         for (tab, filename) in specs {
+            if tab == .processes { state.language = .turkish }
             state.selectedTab = tab
             let root = ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -110,6 +112,17 @@ enum ScreenshotRenderer {
         let state = MonitorAppState(poller: poller, defaults: tempDefaults)
         state.language = .english
         state.preferences.profileMode = .aggressiveBuild
+        state.processLoads = [
+            AppLoad(name: "Brave Browser", pid: 15032, cpu: 12.4, bytes: 2_201_000_000),
+            AppLoad(name: "Xcode", pid: 9304, cpu: 8.2, bytes: 1_815_000_000),
+            AppLoad(name: "node", pid: 891, cpu: 6.1, bytes: 440_000_000),
+            AppLoad(name: "OrbStack", pid: 622, cpu: 3.4, bytes: 982_000_000),
+            AppLoad(name: "Terminal", pid: 1375, cpu: 2.1, bytes: 215_000_000)
+        ]
+        state.temperatureEvents = [
+            TemperatureEvent(date: Date().addingTimeInterval(-900), celsius: 83.2, loads: state.processLoads),
+            TemperatureEvent(date: Date().addingTimeInterval(-3300), celsius: 80.5, loads: Array(state.processLoads.dropFirst()))
+        ]
         state.daemonStatus = .enabled
 
         // Realistic M4 build-workload history (36 samples)

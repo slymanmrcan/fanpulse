@@ -19,7 +19,7 @@ public struct PopoverRootView: View {
     public var body: some View {
         let availableTabs: [MonitorTab] = state.hasHardwareFans
             ? MonitorTab.allCases
-            : [.live, .settings]
+            : [.live, .processes, .settings]
         let effectiveTab: MonitorTab = (!state.hasHardwareFans && state.selectedTab == .curve)
             ? .live
             : state.selectedTab
@@ -74,6 +74,8 @@ public struct PopoverRootView: View {
                             }
                         }
                     )
+                case .processes:
+                    processTabContent
                 case .settings:
                     settingsTabContent
                 }
@@ -560,6 +562,91 @@ public struct PopoverRootView: View {
                 )
             }
         }
+    }
+
+    private var processTabContent: some View {
+        let s = state.strings
+        return VStack(alignment: .leading, spacing: 10) {
+            settingsCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(s.cpuLeaders, systemImage: "cpu")
+                        Spacer()
+                        Label("5 \(s.secondsUnit)", systemImage: "arrow.clockwise")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption.weight(.semibold))
+                    if state.processLoads.isEmpty {
+                        Text(state.processSampleReady ? s.noProcesses : s.samplingProcesses)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 7) {
+                            GridRow {
+                                Text(s.appColumn).frame(maxWidth: .infinity, alignment: .leading)
+                                Text("PID")
+                                Text("CPU")
+                                Text("RAM")
+                            }
+                            .foregroundStyle(.secondary)
+                            .font(.caption2.weight(.medium))
+                            ForEach(state.processLoads, id: \.name) { row in
+                                GridRow {
+                                    Text(row.name)
+                                        .lineLimit(1).truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .help(row.name)
+                                    Text(String(row.pid)).foregroundStyle(.secondary)
+                                    Text(String(format: "%.1f%%", row.cpu))
+                                        .foregroundStyle(Color.accentColor).bold()
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: row.bytes),
+                                                                  countStyle: .memory))
+                                }
+                            }
+                        }
+                        .monospacedDigit()
+                    }
+                    Text(s.processNote).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            settingsCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(s.heatEvents, systemImage: "thermometer.high")
+                        Spacer()
+                        Text("≥ 80 °C").foregroundStyle(.orange)
+                    }
+                    .font(.caption.weight(.semibold))
+                    if state.temperatureEvents.isEmpty {
+                        Text(s.noHeatEvents).foregroundStyle(.secondary)
+                    }
+                    ForEach(state.temperatureEvents, id: \.date) { event in
+                        Divider()
+                        DisclosureGroup {
+                            if event.apps.isEmpty { Text(s.noProcesses) }
+                            ForEach(event.apps, id: \.name) { app in
+                                HStack {
+                                    Text(app.name).lineLimit(1)
+                                    Spacer()
+                                    Text(String(format: "%.1f%%", app.cpu)).monospacedDigit()
+                                }
+                                .foregroundStyle(.secondary).padding(.vertical, 2)
+                            }
+                        } label: {
+                            HStack {
+                                Text(event.date, format: .dateTime.day().month().hour().minute().second())
+                                Text(String(format: "%.1f °C", event.celsius)).foregroundStyle(.orange)
+                                Spacer()
+                                Text(event.apps.first?.name ?? "—").lineLimit(1)
+                            }
+                            .monospacedDigit()
+                        }
+                    }
+                    Text(s.localHeatEvents).font(.caption2).foregroundStyle(.secondary)
+                    if state.processSaveFailed { Text(s.saveEventsFailed).foregroundStyle(.orange) }
+                }
+            }
+        }
+        .font(.caption)
     }
 
     private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {

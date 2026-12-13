@@ -46,9 +46,26 @@ public struct AppStrings: Sendable {
         switch tab {
         case .live: return t("Live", "Canlı")
         case .curve: return t("Curve", "Eğri")
+        case .processes: return t("Processes", "İşlemler")
         case .settings: return t("Settings", "Ayarlar")
         }
     }
+
+    var cpuLeaders: String { t("Top CPU users", "En çok CPU kullananlar") }
+    var appColumn: String { t("Application", "Uygulama") }
+    var processNote: String {
+        t("CPU is a share of the whole Mac. PID identifies the busiest process in each group.",
+          "CPU, Mac’in toplam kapasitesindeki paydır. PID, grupta en çok CPU kullanan işlemi gösterir.")
+    }
+    var samplingProcesses: String { t("Measuring CPU usage…", "CPU kullanımı ölçülüyor…") }
+    var noProcesses: String { t("No readable processes", "İşlem verisi okunamadı") }
+    var heatEvents: String { t("Temperature history", "Sıcaklık geçmişi") }
+    var noHeatEvents: String { t("No peaks at or above 80 °C yet.", "Henüz 80 °C ve üzerinde bir olay yok.") }
+    var localHeatEvents: String {
+        t("The last 20 peaks and concurrent CPU usage stay on this Mac.",
+          "Son 20 olay ve o sıradaki CPU kullanımı yalnızca bu Mac’te saklanır.")
+    }
+    var saveEventsFailed: String { t("Could not save history to disk.", "Geçmiş diske kaydedilemedi.") }
 
     public func languageOptionTitle(_ option: AppLanguage) -> String {
         switch option {
@@ -168,8 +185,8 @@ public struct AppStrings: Sendable {
     public var acPollingInterval: String { t("AC Power Interval", "AC Güç Aralığı") }
     public var pollingFootnote: String {
         t(
-            "Silent checks temperatures at least every 2s, including on battery.",
-            "Silent modunda sıcaklık bataryada da en geç 2 saniyede bir kontrol edilir."
+            "Silent checks temperatures at least every 2s, including on battery. Processes update every 5s.",
+            "Silent modunda sıcaklık bataryada da en geç 2 saniyede bir kontrol edilir. İşlemler 5 saniyede bir güncellenir."
         )
     }
 

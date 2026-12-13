@@ -48,6 +48,9 @@ Apple Silicon Macs prioritize acoustics and often keep fans near idle (`~1000 RP
 
 ## Key Features
 
+- **Processes** shows the five busiest apps every five seconds, with CPU as a share of total capacity, summed resident memory and the busiest PID per group.
+  - Sampling continues while the screen is locked and FanPulse is running. Each continuous period at or above 80 °C contributes one peak. Only the latest 20 peaks, timestamps, app names and CPU shares are saved locally in `~/Library/Logs/FanPulse/Activity/peaks.json`. Sampling never reads arguments or environment variables.
+  - Expand a peak to view concurrent CPU usage. Short processes can end between samples and CPU usage alone cannot establish what caused a temperature spike.
 - **5 One-Click Profiles**:
   - FanPulse remembers your selection across launches. Locking the screen or switching users temporarily returns control to macOS. Your profile resumes when your session is active and unlocked. A sustained fan speed mismatch suspends control until you select a profile again.
   - `Silent` — Starts with macOS Auto below 70 °C. When the hottest CPU or GPU sensor reaches 70 °C, the target ramps linearly from 15% of the available RPM range to maximum at 85 °C. Below 67 °C, control returns to macOS. A warning appears if the helper cannot confirm the target.

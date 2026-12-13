@@ -12,6 +12,7 @@ import ThermalControlCore
 public enum MonitorTab: String, CaseIterable, Identifiable {
     case live
     case curve
+    case processes
     case settings
 
     public var id: String { rawValue }
@@ -40,6 +41,12 @@ public final class MonitorAppState {
     private(set) var stoppedOnLock = false
     private(set) var speedFault: FanSpeedFault?
     public var chartHistory: ChartHistorySnapshot = ChartHistorySnapshot()
+    var processLoads: [AppLoad] = []
+    var temperatureEvents: [TemperatureEvent] = []
+    var processSaveFailed = false
+    var processSampleReady = false
+    @ObservationIgnored private var processTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingProcesses: (loads: [AppLoad]?, events: [TemperatureEvent], saveFailed: Bool)?
     public var preferences: MonitorPreferences {
         didSet {
             savePreferences()
@@ -141,6 +148,21 @@ public final class MonitorAppState {
 
     public func start() {
         guard pollingTask == nil else { return }
+        // Process enumeration and file writes stay off both the UI and fan-control loop.
+        processTask = Task.detached(priority: .utility) { [weak self, poller] in
+            let file = TelemetryLogger.defaultLogFileURL.deletingLastPathComponent()
+                .appendingPathComponent("Activity/peaks.json")
+            var activity = ProcessActivity(file: file)
+            _ = activity.sample()
+            await self?.publishProcesses(nil, events: activity.events, saveFailed: false)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                let loads = activity.sample()
+                let peak = await poller.takeProcessPeak()
+                activity.observe(peak, loads: loads)
+                await self?.publishProcesses(loads, events: activity.events, saveFailed: activity.saveFailed)
+            }
+        }
         pollingTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             self.checkConsoleSession()
@@ -157,7 +179,22 @@ public final class MonitorAppState {
         }
     }
 
+    private func publishProcesses(_ loads: [AppLoad]?, events: [TemperatureEvent], saveFailed: Bool) {
+        guard isUIVisible else {
+            pendingProcesses = (loads, events, saveFailed)
+            return
+        }
+        if let loads {
+            processLoads = loads
+            processSampleReady = true
+        }
+        if temperatureEvents != events { temperatureEvents = events }
+        processSaveFailed = saveFailed
+    }
+
     public func stopAndRestoreAutomatic() async {
+        processTask?.cancel()
+        processTask = nil
         pollingTask?.cancel()
         pollingTask = nil
         wakePollingLoop()
@@ -182,6 +219,10 @@ public final class MonitorAppState {
         guard isUIVisible != visible else { return }
         isUIVisible = visible
         if visible {
+            if let pendingProcesses {
+                publishProcesses(pendingProcesses.loads, events: pendingProcesses.events, saveFailed: pendingProcesses.saveFailed)
+                self.pendingProcesses = nil
+            }
             Task { [weak self] in
                 guard let self else { return }
                 let history = await self.poller.chartHistorySnapshot()
@@ -489,7 +530,7 @@ public final class MonitorAppState {
 
                 await sleepOrWake(seconds: interval)
             } else {
-                // Pause the main loop.
+                // Pause the main loop. The independent process sampler stays active.
                 onMenuBarSnapshotChanged?(
                     MenuBarRenderData(
                         primaryCelsius: nil,

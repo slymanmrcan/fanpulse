@@ -55,6 +55,9 @@ private func runLiveVerification(durationSeconds: Int, intervalSeconds: Double, 
 
         // Baseline sample to prime CPU tick delta & SMC #KEY cache
         _ = await poller.pollOnce()
+        var activity = ProcessActivity()
+        _ = activity.sample()
+        var nextProcessSample = 5.0
         let startWall = Date().timeIntervalSinceReferenceDate
         let startStats = currentProcessStats()
 
@@ -89,6 +92,12 @@ private func runLiveVerification(durationSeconds: Int, intervalSeconds: Double, 
             peakRSS = max(peakRSS, nowStats.rssMB)
 
             let tNow = Date().timeIntervalSinceReferenceDate - startWall
+            if tNow >= nextProcessSample {
+                let start = ContinuousClock.now
+                let loads = activity.sample()
+                print("Process sample: \(loads.count) groups shown in \(start.duration(to: .now))")
+                nextProcessSample = tNow + 5
+            }
             print(
                 String(
                     format: "%.1f\t%.1f\t%.1f\t%.1f\t%.0f\t\t%.0f\t\t%.2f",

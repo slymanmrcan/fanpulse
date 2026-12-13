@@ -163,6 +163,7 @@ public actor HardwarePoller {
     private static let maximumSampleGap = 1.5 * HelperXPCConstants.defaultHeartbeatIntervalSeconds
     private var lastHeartbeatTime: TimeInterval?
     private var lastTickTime: TimeInterval?
+    private var processPeak: (Date, Double)?
     private var lastHelperState: HelperStateSnapshot?
     private var lastHelperError: String?
     private var consecutiveEmptyTemperatureTicks: Int = 0
@@ -214,11 +215,22 @@ public actor HardwarePoller {
     /// across sleep, so drop cached discovery and filter history and rescan on the next tick.
     public func handleSystemWake() {
         checkSilentHandoff = true
+        processPeak = nil
         speedMismatchSince.removeAll()
         sensorReader.invalidateDiscovery()
         consecutiveEmptyTemperatureTicks = 0
         lastRediscoveryTime = nil
         lastTickTime = nil
+    }
+
+    // Keep even short peaks between process samples. A gap between ticks gets a
+    // die-only read without fan commands.
+    package func takeProcessPeak() -> (Date, Double)? {
+        defer { processPeak = nil }
+        if let processPeak { return processPeak }
+        guard let readings = try? sensorReader.readTemperatures(lightweight: true),
+              let die = SensorAggregator.aggregate(readings).primaryDie else { return nil }
+        return (Date(), die)
     }
 
     /// Reads temperatures, and self-heals when reads keep coming back empty (e.g. a key discovery
@@ -492,6 +504,9 @@ public actor HardwarePoller {
         // Record into fixed-memory RingBuffer history
         let aggregates = evaluation?.aggregates ?? SensorAggregator.aggregate(temperatures)
         if let primary = aggregates.primaryDie {
+            if primary > (processPeak?.1 ?? 0) {
+                processPeak = (Date(timeIntervalSinceReferenceDate: now), primary)
+            }
             history.record(seriesID: HistorySeriesID.primaryDieCelsius, value: primary, timestamp: now)
         }
         if let cpu = aggregates.cpu {
