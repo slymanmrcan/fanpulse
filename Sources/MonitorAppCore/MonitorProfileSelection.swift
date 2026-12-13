@@ -185,7 +185,8 @@ public struct MonitorPreferences: Sendable, Equatable, Codable {
         self.menuBarDisplay = try container.decodeIfPresent(MenuBarDisplayOptions.self, forKey: .menuBarDisplay) ?? MenuBarDisplayOptions()
         self.pollingPolicy = try container.decodeIfPresent(PollingIntervalPolicy.self, forKey: .pollingPolicy) ?? PollingIntervalPolicy()
         self.globalHotkeyEnabled = try container.decodeIfPresent(Bool.self, forKey: .globalHotkeyEnabled) ?? true
-        self.automaticOnly = try container.decodeIfPresent(Bool.self, forKey: .automaticOnly) ?? false
+        // Legacy Silent also represented an RPM safety stop. Only a new selection can clear it.
+        self.automaticOnly = try container.decodeIfPresent(Bool.self, forKey: .automaticOnly) ?? (profileMode == .silent)
     }
 
     public func resolvedThermalProfile() -> ThermalProfile {

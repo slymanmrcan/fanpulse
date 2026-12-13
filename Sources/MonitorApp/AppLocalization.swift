@@ -84,7 +84,7 @@ public struct AppStrings: Sendable {
         t("Cooling unconfirmed. Check the helper.", "Soğutma doğrulanamadı. Yardımcı servisi kontrol et.")
     }
     var fanControlStopped: String {
-        t("Safety stop. Check the fan and select a profile.", "Koruma etkin. Fanı kontrol edip bir profil seç.")
+        t("Fan control paused. Check the fan and select a profile.", "Fan kontrolü duraklatıldı. Fanı kontrol edip bir profil seç.")
     }
     var retryAutomatic: String {
         t("Auto unconfirmed. Select Silent again to retry.", "Otomatik mod doğrulanamadı. Tekrar Silent’ı seç.")

@@ -260,6 +260,23 @@ private func timedPoll(_ poller: HardwarePoller, now: TimeInterval) async -> (Mo
 
 @Suite("MonitorAppCore Tests")
 struct MonitorAppCoreTests {
+    @Test("Legacy Silent stays automatic until an explicit profile selection")
+    func legacySilent() async throws {
+        let old = Data(#"{"profileMode":"silent"}"#.utf8)
+        let prefs = try JSONDecoder().decode(MonitorPreferences.self, from: old)
+        let spy = SpyFanCommandClient()
+        let reader = HardwareSensorReader(smc: SMCClient(transport: makeMockM4Transport(cpuTemp: 70)), hid: EmptyHIDSource())
+        let poller = HardwarePoller(sensorReader: reader, commandClient: spy, preferences: prefs)
+        _ = await poller.pollOnce(now: 10)
+        #expect(spy.snapshot.setTargetsCalls.isEmpty)
+        #expect(prefs.automaticOnly)
+        let selected = MonitorPreferences(profileMode: .silent)
+        let saved = try JSONEncoder().encode(selected)
+        await poller.updatePreferences(try JSONDecoder().decode(MonitorPreferences.self, from: saved))
+        _ = await poller.pollOnce(now: 12)
+        #expect(spy.snapshot.setTargetsCalls.count == 1)
+    }
+
 
     @Test("RingBuffer wraps around chronologically and ThermalHistoryStore stays strictly under 0.5 MB")
     func testRingBufferAndMemoryCeiling() {
