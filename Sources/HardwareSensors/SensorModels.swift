@@ -93,6 +93,7 @@ public struct FanSnapshot: Sendable, Hashable {
 
 /// Read-only thermal & fan summary returned by `HardwareSensorReader`.
 public struct FanSystemSnapshot: Sendable, Hashable {
+    package internal(set) var reportedZeroFans = false
     public let fans: [FanSnapshot]
     public let hasFtst: Bool
     public let ftstValue: UInt64?

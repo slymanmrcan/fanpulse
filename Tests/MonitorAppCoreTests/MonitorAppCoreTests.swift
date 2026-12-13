@@ -260,6 +260,40 @@ private func timedPoll(_ poller: HardwarePoller, now: TimeInterval) async -> (Mo
 
 @Suite("MonitorAppCore Tests")
 struct MonitorAppCoreTests {
+    @Test("Unreadable fan count does not confirm fanless hardware")
+    func unknownFanCount() async {
+        let transport = InMemorySMCTransport()
+        transport.setDouble(key: "Tp01", type: .flt, value: 101)
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+        let snapshot = await HardwarePoller(sensorReader: reader).pollOnce()
+        #expect(snapshot.sensorWarning == "invalidFanTelemetry")
+        #expect(snapshot.thermalWarning)
+    }
+
+    @Test("Critical readings still warn without usable fan limits", arguments: [true, false])
+    func warningWithoutFans(fanless: Bool) async {
+        let transport = makeMockM4Transport(cpuTemp: 101)
+        if fanless {
+            transport.set(key: "FNum", type: .ui8, bytes: [0])
+        } else {
+            transport.setDouble(key: "F0Mx", type: .flt, value: 0)
+        }
+        let spy = SpyFanCommandClient()
+        let reader = HardwareSensorReader(smc: SMCClient(transport: transport), hid: EmptyHIDSource())
+        let poller = HardwarePoller(sensorReader: reader, commandClient: spy)
+        let hot = await poller.pollOnce(now: 10)
+        #expect(hot.primaryDieCelsius == 101)
+        #expect(hot.thermalWarning)
+        #expect(!hot.silentCoolingRequested)
+        #expect(hot.sensorWarning == (fanless ? nil : "invalidFanTelemetry"))
+        transport.setDouble(key: "Tp01", type: .flt, value: 92)
+        transport.setDouble(key: "Tg05", type: .flt, value: 88)
+        #expect(await poller.pollOnce(now: 12).thermalWarning)
+        transport.setDouble(key: "Tp01", type: .flt, value: 89)
+        #expect(await !poller.pollOnce(now: 14).thermalWarning)
+        #expect(spy.snapshot.setTargetsCalls.isEmpty)
+    }
+
     @Test("Silent checks battery and storage before a hold even with the panel closed",
           arguments: ["TB0T", "TH0a"])
     func silentBackgroundEmergency(key: String) async {

@@ -83,8 +83,8 @@ public struct MonitorSnapshot: Sendable, Equatable {
     }
 
     package var silentCoolingRequested: Bool {
-        guard profileMode == .silent, case .applyTargets = evaluation?.action else { return false }
-        return true
+        guard profileMode == .silent, case .applyTargets(let targets, _, _) = evaluation?.action else { return false }
+        return !targets.isEmpty
     }
 
     package var silentHandoffWarning: Bool {
@@ -146,6 +146,7 @@ public actor HardwarePoller {
     private var safetyPolicy: SafetyPolicy
 
     private var isPopoverVisible: Bool = false
+    private var hasSeenFans = false
     private var hasActiveHold: Bool = false
     /// XPC circuit breaker: while `now < xpcBackoffUntil`, control ticks issue no XPC calls.
     private(set) var xpcBackoffUntil: TimeInterval?
@@ -388,6 +389,7 @@ public actor HardwarePoller {
 
         let evaluation: ControlEvaluation?
         var sensorWarning = temperatures.isEmpty ? Self.noTemperatureSensorsWarning : nil
+        if !fanBounds.isEmpty { hasSeenFans = true }
         let validFans = !fanBounds.isEmpty && fanBounds.allSatisfy(\.hasValidLimits)
             && lastSentTargets.keys.allSatisfy { $0 < fanBounds.count }
         let speedFault = validFans ? checkFanSpeeds(fanSystem.fans, now: now) : nil
@@ -395,9 +397,12 @@ public actor HardwarePoller {
         switch preferences.automaticOnly ? .silent : preferences.profileMode {
         case _ where !validFans && !preferences.automaticOnly:
             // Never renew a stale hold or derive an emergency RPM from missing limits.
-            evaluation = nil
+            // Keep thermal alerts and hysteresis without computing or sending any RPM.
+            evaluation = engine.evaluate(ControlTickInput(readings: temperatures, load: load, fans: [], dt: dt))
             speedMismatchSince.removeAll()
-            sensorWarning = sensorWarning ?? "invalidFanTelemetry"
+            if hasSeenFans || !fanSystem.reportedZeroFans {
+                sensorWarning = sensorWarning ?? "invalidFanTelemetry"
+            }
             if preferences.profileMode == .silent {
                 // Missing RPM limits prohibit targets, but mode keys can still be released.
                 if hasActiveHold { sensorReader.invalidateDiscovery() }
@@ -408,7 +413,7 @@ public actor HardwarePoller {
             }
 
         case _ where speedFault != nil:
-            evaluation = nil
+            evaluation = engine.evaluate(ControlTickInput(readings: temperatures, load: load, fans: [], dt: dt))
             sensorWarning = "fanSpeedMismatch"
             var automatic = preferences
             automatic.profileMode = .silent
